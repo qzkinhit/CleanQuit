@@ -111,22 +111,23 @@ final class SystemDiagnosticsService: @unchecked Sendable {
         return Self.parseTopOutput(output, currentUID: getuid(), externalMounts: mounts)
     }
 
-    func forceUnmountExternalDisk(_ mount: ExternalMountInfo) -> (success: Bool, message: String) {
-        let target = mount.wholeDiskDevice.isEmpty ? mount.mountPoint : mount.wholeDiskDevice
-        if let out = runCommandWithTimeout(
-            executable: "/usr/sbin/diskutil",
-            arguments: ["unmountDisk", "force", target],
-            timeout: 8.0
-        ) {
-            let lower = out.lowercased()
-            if lower.contains("successful") || lower.contains("unmounted") {
-                return (true, "已强制卸载外置盘「\(mount.displayName)」，卡死的内核 I/O 将自动释放")
-            }
+    func disableSpotlightOnMount(_ mount: ExternalMountInfo) -> (success: Bool, message: String) {
+        let sentinel = URL(fileURLWithPath: mount.mountPoint).appendingPathComponent(".metadata_never_index")
+        try? Data().write(to: sentinel, options: .atomic)
+
+        let escapedMount = mount.mountPoint.replacingOccurrences(of: "\"", with: "\\\"")
+        let script = "do shell script \"/usr/bin/mdutil -i off \\\"\(escapedMount)\\\" 2>/dev/null; /usr/bin/killall -9 mds_stores mds mdsync 2>/dev/null || true\" with administrator privileges"
+        guard let output = runCommandWithTimeout(
+            executable: "/usr/bin/osascript",
+            arguments: ["-e", script],
+            timeout: 30.0
+        ) else {
+            return (false, "已写入免索引标记，但取消或超时了管理员授权")
         }
-        return (
-            false,
-            "外置盘「\(mount.displayName)」底层 I/O 已死锁无响应，请直接拔下该硬盘数据线即可瞬间解除卡顿并释放 mdsync 内存"
-        )
+        if output.lowercased().contains("user canceled") || output.lowercased().contains("-128") {
+            return (false, "已取消管理员授权")
+        }
+        return (true, "已禁止索引外置盘「\(mount.displayName)」（不断盘，不影响备份）并重启索引服务")
     }
 
     func restartSpotlightIndexing() -> (success: Bool, message: String) {

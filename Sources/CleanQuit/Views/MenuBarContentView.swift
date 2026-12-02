@@ -225,7 +225,7 @@ struct MenuBarContentView: View {
             }
 
             if !diag.wedgedExternalMounts.isEmpty {
-                Text("外置盘「\(mountNames)」文件系统疑似死锁（\(stuckNames) 卡死），不仅吞占大量压缩内存/Swap，还会导致系统与远程画面突然定格。")
+                Text("Spotlight（\(stuckNames)）正在高强度扫描外置盘「\(mountNames)」，吞占大量压缩内存/Swap 并打满磁盘随机读写，易引发远程画面定格。")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -243,9 +243,9 @@ struct MenuBarContentView: View {
             HStack(spacing: 6) {
                 ForEach(diag.wedgedExternalMounts.prefix(2)) { mount in
                     Button {
-                        viewModel.forceEjectWedgedMount(mount)
+                        viewModel.disableSpotlightOnExternalMount(mount)
                     } label: {
-                        Label("强退卡死盘「\(mount.displayName)」", systemImage: "eject.fill")
+                        Label("免索引「\(mount.displayName)」(不断盘)", systemImage: "externaldrive.badge.xmark")
                             .font(.caption2)
                     }
                     .buttonStyle(.bordered)

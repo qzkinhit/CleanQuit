@@ -430,15 +430,15 @@ final class CleanerViewModel: ObservableObject {
         }
     }
 
-    func forceEjectWedgedMount(_ mount: ExternalMountInfo) {
+    func disableSpotlightOnExternalMount(_ mount: ExternalMountInfo) {
         guard !isRunningSystemFix else { return }
         isRunningSystemFix = true
-        statusMessage = "正在尝试强制卸载外置盘「\(mount.displayName)」..."
+        statusMessage = "请在弹出的授权框确认，为「\(mount.displayName)」关闭索引并释放内存（不断盘）..."
         let service = diagnosticsService
         let before = memoryService.captureSnapshot()
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let result = service.forceUnmountExternalDisk(mount)
-            Thread.sleep(forTimeInterval: 0.8)
+            let result = service.disableSpotlightOnMount(mount)
+            Thread.sleep(forTimeInterval: 1.0)
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.refreshApps(forceDiagnostics: true)
