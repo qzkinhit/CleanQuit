@@ -93,6 +93,7 @@ enum SpeedUpPlanner {
         now: Date = Date()
     ) -> SpeedUpPlan {
         let threshold = busyThreshold(seconds: seconds)
+        let diskIOThreshold: UInt64 = 32 * 1_024
         var children: [pid_t: [pid_t]] = [:]
         for node in after.values {
             children[node.ppid, default: []].append(node.pid)
@@ -103,6 +104,17 @@ enum SpeedUpPlanner {
                 guard let a = after[pid], let b = before[pid], a.startSeconds == b.startSeconds else { return sum }
                 return sum + (a.cpuNanos > b.cpuNanos ? a.cpuNanos - b.cpuNanos : 0)
             }
+        }
+
+        func diskIODelta(_ pids: Set<pid_t>) -> UInt64 {
+            pids.reduce(UInt64(0)) { sum, pid in
+                guard let a = after[pid], let b = before[pid], a.startSeconds == b.startSeconds else { return sum }
+                return sum + (a.diskIOBytes > b.diskIOBytes ? a.diskIOBytes - b.diskIOBytes : 0)
+            }
+        }
+
+        func isTreeIdle(_ pids: Set<pid_t>) -> Bool {
+            cpuDelta(pids) < threshold && diskIODelta(pids) < diskIOThreshold
         }
 
         func subtree(_ root: pid_t) -> Set<pid_t> {
@@ -146,7 +158,7 @@ enum SpeedUpPlanner {
                 for other in after.values where other.executablePath.contains("/WeChatAppEx.app/") {
                     tree.insert(other.pid)
                 }
-                guard cpuDelta(tree) < threshold else { continue }
+                guard isTreeIdle(tree) else { continue }
                 let bytes = memory(tree)
                 guard bytes >= 40 * 1_048_576 else { continue }
                 claimed.formUnion(tree)
@@ -163,8 +175,8 @@ enum SpeedUpPlanner {
                     preselected: !wechatUsedRecently
                 ))
             } else if ProcessAnalyzerService.isDetachableInputMethodSettingsRoot(node, allNodes: after) {
-                guard !frontmostPIDs.contains(node.pid), cpuDelta(subtree(node.pid)) < threshold else { continue }
                 let tree = subtree(node.pid)
+                guard !frontmostPIDs.contains(node.pid), isTreeIdle(tree) else { continue }
                 let bytes = memory(tree)
                 guard bytes >= 15 * 1_048_576 else { continue }
                 claimed.formUnion(tree)
@@ -191,7 +203,7 @@ enum SpeedUpPlanner {
                 continue   // a helper of a browser already counted through its root
             }
             let tree = subtree(node.pid)
-            guard cpuDelta(tree) < threshold else { continue }
+            guard isTreeIdle(tree) else { continue }
             let controllerAlive = node.ppid > 1 && after[node.ppid] != nil
             let controller = after[node.ppid]?.name ?? ""
             claimed.formUnion(tree)
@@ -200,7 +212,7 @@ enum SpeedUpPlanner {
                 kind: .idleBrowser,
                 title: "\(node.name) 自动化实例（PID \(node.pid)）",
                 detail: controllerAlive
-                    ? "由 \(controller) 控制，本次检测无 CPU 活动，勾选后回收"
+                    ? "由 \(controller) 控制，本次检测无 CPU 与磁盘活动，勾选后回收"
                     : "控制它的程序已退出，\(tree.count) 个进程",
                 processes: stamped(tree),
                 appPID: nil,
@@ -246,7 +258,7 @@ enum SpeedUpPlanner {
             let age = now.timeIntervalSince1970 - Double(node.startSeconds)
             guard age >= orphanMinimumAge else { continue }
             let tree = subtree(node.pid)
-            guard cpuDelta(tree) < threshold else { continue }
+            guard isTreeIdle(tree) else { continue }
             claimed.formUnion(tree)
             let label = args.split(separator: " ").first(where: { $0.lowercased().contains("mcp") || $0.contains("@") })
                 .map(String.init) ?? node.name
@@ -262,28 +274,29 @@ enum SpeedUpPlanner {
             ))
         }
 
-        // Detached sync / backup scripts stalled for 6+ hours with zero CPU (unticked by default).
-        let stalledSyncMinAge: TimeInterval = 6 * 3600
-        for node in after.values where node.ppid == 1 && !claimed.contains(node.pid) && !appTreePIDs.contains(node.pid) {
-            let args = arguments[node.pid] ?? ""
-            let tree = subtree(node.pid)
-            let combinedLower = tree.compactMap { pid -> String? in
-                guard let n = after[pid] else { return nil }
-                return (n.name + " " + n.executablePath + " " + (arguments[pid] ?? "")).lowercased()
-            }.joined(separator: " ")
-            guard combinedLower.contains("rsync") || combinedLower.contains("backup") else { continue }
+        // Single transfer processes (`rsync` / `scp` / `sftp`) stalled for 12+ hours with 0 CPU AND 0 disk I/O.
+        // Never evaluates outer sleeping shell loops (`while ... sleep`) so periodic backup daemons are never misflagged.
+        let stalledSyncMinAge: TimeInterval = 12 * 3600
+        let transferBinaries: Set<String> = ["rsync", "scp", "sftp"]
+        for node in after.values where !claimed.contains(node.pid) && !appTreePIDs.contains(node.pid) {
+            guard transferBinaries.contains(node.name.lowercased()) else { continue }
+            if let parent = after[node.ppid], transferBinaries.contains(parent.name.lowercased()) {
+                continue
+            }
             let age = now.timeIntervalSince1970 - Double(node.startSeconds)
             guard node.startSeconds > 0, age >= stalledSyncMinAge else { continue }
-            guard cpuDelta(tree) == 0 else { continue }
+            let tree = subtree(node.pid)
+            guard cpuDelta(tree) == 0, diskIODelta(tree) == 0 else { continue }
             let bytes = memory(tree)
             guard bytes >= 30 * 1_048_576 else { continue }
             claimed.formUnion(tree)
+            let args = arguments[node.pid] ?? ""
             let titleHint = args.isEmpty ? node.name : URL(fileURLWithPath: String(args.split(separator: " ").last ?? Substring(node.name))).lastPathComponent
             items.append(SpeedUpItem(
                 id: "stuck-task:\(node.pid):\(node.startSeconds)",
                 kind: .stuckTask,
-                title: "后台挂起同步任务 \(titleHint)",
-                detail: "已运行 \(Int(age / 3600)) 小时且 0 CPU 活动，疑似外置盘或网络 I/O 卡住，勾选后终止",
+                title: "疑似死锁传输进程 \(node.name)（\(titleHint)）",
+                detail: "单次传输已卡住 \(Int(age / 3600)) 小时且采样期 0 CPU、0 磁盘读写，勾选后终止",
                 processes: stamped(tree),
                 appPID: nil,
                 memoryBytes: bytes,
@@ -294,7 +307,7 @@ enum SpeedUpPlanner {
         // Services left by apps that have quit (found by the existing scan), when idle.
         for group in residualGroups where group.kind == .orphanHelper {
             let pids = Set(group.pids).subtracting(claimed)
-            guard !pids.isEmpty, cpuDelta(pids) < threshold else { continue }
+            guard !pids.isEmpty, isTreeIdle(pids) else { continue }
             claimed.formUnion(pids)
             items.append(SpeedUpItem(
                 id: "residual:\(group.id)",
@@ -325,6 +338,8 @@ enum SpeedUpPlanner {
                 reason = "最近 10 分钟用过"
             } else if cpuDelta(tree) >= threshold {
                 reason = "正在占用 CPU"
+            } else if diskIODelta(tree) >= diskIOThreshold {
+                reason = "正在读写磁盘"
             } else {
                 let tasks = workChildren(of: item, tree: tree, nodes: after)
                 if !tasks.isEmpty {

@@ -207,30 +207,26 @@ struct MenuBarContentView: View {
     }
 
     private func systemAnomalySection(_ diag: SystemDiagnosticsReport) -> some View {
-        let stuckNames = Array(Set(diag.stuckDaemons.map(\.command))).sorted().joined(separator: "、")
-        let mountNames = diag.wedgedExternalMounts.map { "\($0.displayName)(\($0.fsType))" }.joined(separator: "、")
+        let unindexedNames = diag.unindexedExternalMounts.map { "\($0.displayName)(\($0.fsType))" }.joined(separator: "、")
+        let excludedNames = diag.excludedExternalMounts.map(\.displayName).joined(separator: "、")
 
         return VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 5) {
                 Image(systemName: "exclamationmark.octagon.fill")
                     .font(.caption)
                     .foregroundStyle(.red)
-                Text(
-                    diag.spotlightBytes >= 512 * 1_048_576
-                        ? "系统隐身内存黑洞：Spotlight 索引占 \(MemoryFormatter.string(fromBytes: diag.spotlightBytes))"
-                        : "检测到系统底层 I/O 阻塞进程 (\(stuckNames))"
-                )
-                .font(.caption.weight(.semibold))
+                Text("系统隐身内存黑洞：Spotlight 索引占 \(MemoryFormatter.string(fromBytes: diag.spotlightBytes))")
+                    .font(.caption.weight(.semibold))
                 Spacer()
             }
 
-            if !diag.wedgedExternalMounts.isEmpty {
-                Text("Spotlight（\(stuckNames)）正在高强度扫描外置盘「\(mountNames)」，吞占大量压缩内存/Swap 并打满磁盘随机读写，易引发远程画面定格。")
+            if !diag.unindexedExternalMounts.isEmpty {
+                Text("检测到外置盘「\(unindexedNames)」正在或曾被 Spotlight 扫描海量文件，吞占大量压缩内存/Swap 并拖慢备份读写。")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-            } else if !stuckNames.isEmpty {
-                Text("系统进程 \(stuckNames) 处于内核 I/O 阻塞状态，易引发突发卡顿与高内存占用。")
+            } else if !diag.excludedExternalMounts.isEmpty {
+                Text("外置盘「\(excludedNames)」已有免索引标记（exFAT 仍需 mdutil 关闭索引并重启 root 守护进程才能彻底释放内存，不断盘）。")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -241,23 +237,11 @@ struct MenuBarContentView: View {
             }
 
             HStack(spacing: 6) {
-                ForEach(diag.wedgedExternalMounts.prefix(2)) { mount in
+                ForEach(diag.externalMounts.prefix(2)) { mount in
                     Button {
                         viewModel.disableSpotlightOnExternalMount(mount)
                     } label: {
-                        Label("免索引「\(mount.displayName)」(不断盘)", systemImage: "externaldrive.badge.xmark")
-                            .font(.caption2)
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .disabled(viewModel.isRunningSystemFix)
-                }
-
-                if diag.spotlightBytes >= 512 * 1_048_576 {
-                    Button {
-                        viewModel.restartSpotlightFromUI()
-                    } label: {
-                        Label("重启索引释放内存", systemImage: "arrow.triangle.2.circlepath")
+                        Label("免索引「\(mount.displayName)」并释放(不断盘)", systemImage: "externaldrive.badge.xmark")
                             .font(.caption2)
                     }
                     .buttonStyle(.borderedProminent)
@@ -265,6 +249,16 @@ struct MenuBarContentView: View {
                     .controlSize(.small)
                     .disabled(viewModel.isRunningSystemFix)
                 }
+
+                Button {
+                    viewModel.restartSpotlightFromUI()
+                } label: {
+                    Label("仅重启索引", systemImage: "arrow.triangle.2.circlepath")
+                        .font(.caption2)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(viewModel.isRunningSystemFix)
 
                 Spacer()
             }

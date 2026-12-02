@@ -214,8 +214,16 @@ private func snapshots(_ nodes: [ProcessNode], busy: Set<pid_t> = []) -> ([pid_t
     #expect(plan.protectedApps.contains(where: { $0.id == "agents:coding-cli" }))
 }
 
-@Test func systemDiagnosticsParsesSpotlightBloatAndWedgedExfatMount() {
-    let sampleTop = """
+@Test func systemDiagnosticsAlertsOnlyOnRealSpotlightBloatNotNormalBackupDiskWait() {
+    let mount = ExternalMountInfo(
+        mountPoint: "/Volumes/新加卷",
+        deviceNode: "/dev/disk4s2",
+        wholeDiskDevice: "/dev/disk4",
+        fsType: "exfat",
+        indexingDisabled: true
+    )
+
+    let bloatedTop = """
     Processes: 575 total, 4 running, 2 stuck, 569 sleeping, 3884 threads
     PID    PPID  UID STATE    MEM   CMPRS COMMAND
     555    1     0   sleeping 2471M 2441M mds_stores
@@ -224,17 +232,61 @@ private func snapshots(_ nodes: [ProcessNode], busy: Set<pid_t> = []) -> ([pid_t
     90511  1     0   stuck    62M   25M   UVFSService
     611    1     501 running  871M  393M  WeChat
     """
-    let mount = ExternalMountInfo(
-        mountPoint: "/Volumes/新加卷",
-        deviceNode: "/dev/disk4s2",
-        wholeDiskDevice: "/dev/disk4",
-        fsType: "exfat"
+    let bloatedReport = SystemDiagnosticsService.parseTopOutput(bloatedTop, currentUID: 501, externalMounts: [mount])
+    #expect(bloatedReport.hasSpotlightAnomaly)
+    #expect(bloatedReport.hasAlert)
+    #expect(bloatedReport.excludedExternalMounts == [mount])
+    #expect(bloatedReport.spotlightBytes >= 4_900 * mb)
+    #expect(bloatedReport.windowServerBytes >= 1_300 * mb)
+
+    // Normal exFAT backup: UVFSService hits transient `stuck` disk-wait, Spotlight is small -> NO false alarm!
+    let healthyBackupTop = """
+    Processes: 520 total, 3 running, 1 stuck, 516 sleeping, 3400 threads
+    PID    PPID  UID STATE    MEM   CMPRS COMMAND
+    388    1     88  running  980M  80M   WindowServer
+    555    1     0   sleeping 120M  40M   mds_stores
+    90511  1     0   stuck    48M   10M   UVFSService
+    25600  25151 501 sleeping 65M   0B    rsync
+    """
+    let healthyReport = SystemDiagnosticsService.parseTopOutput(healthyBackupTop, currentUID: 501, externalMounts: [mount])
+    #expect(!healthyReport.hasSpotlightAnomaly)
+    #expect(!healthyReport.hasAlert)
+}
+
+@Test func activeDiskIOAndPeriodicBackupLoopsAreNeverMisjudgedAsIdleOrStuck() {
+    let oldStart = UInt64(now.timeIntervalSince1970) - 30 * 3600
+    // 1. Periodic backup bash daemon running 30h, currently sleeping between rounds -> must NOT be flagged.
+    let backupBash = node(25151, parent: 1, name: "bash", path: "/bin/bash", memory: 80 * mb, start: oldStart)
+    // 2. Active rsync running 30h with 0 CPU in sample window, BUT writing bytes to disk -> must NOT be flagged.
+    let activeRsyncBefore = ProcessNode(
+        pid: 26000, ppid: 25151, uid: 501, name: "rsync", executablePath: "/opt/homebrew/bin/rsync",
+        footprintBytes: 90 * mb, rootAppBundlePath: nil, cpuNanos: 0, diskIOBytes: 10 * mb, startSeconds: oldStart
     )
-    let report = SystemDiagnosticsService.parseTopOutput(sampleTop, currentUID: 501, externalMounts: [mount])
-    #expect(report.hasSpotlightAnomaly)
-    #expect(report.hasStuckIO)
-    #expect(report.stuckDaemons.count == 2)
-    #expect(report.wedgedExternalMounts == [mount])
-    #expect(report.spotlightBytes >= 4_900 * mb)
-    #expect(report.windowServerBytes >= 1_300 * mb)
+    var activeRsyncAfter = activeRsyncBefore
+    activeRsyncAfter.diskIOBytes = 14 * mb // +4 MB disk I/O during 2s sample!
+
+    // 3. GUI app doing 0 CPU but saving/syncing 1 MB to disk -> must be protected as "正在读写磁盘".
+    let syncAppBefore = ProcessNode(
+        pid: 7000, ppid: 1, uid: 501, name: "Archiver", executablePath: "/Applications/Archiver.app/Contents/MacOS/Archiver",
+        footprintBytes: 500 * mb, rootAppBundlePath: "/Applications/Archiver.app", cpuNanos: 0, diskIOBytes: 1 * mb, startSeconds: oldStart
+    )
+    var syncAppAfter = syncAppBefore
+    syncAppAfter.diskIOBytes = 2 * mb
+
+    let before: [pid_t: ProcessNode] = [25151: backupBash, 26000: activeRsyncBefore, 7000: syncAppBefore]
+    let after: [pid_t: ProcessNode] = [25151: backupBash, 26000: activeRsyncAfter, 7000: syncAppAfter]
+    let archiver = app(7000, "Archiver", bundle: "/Applications/Archiver.app", tree: [7000], memory: 500 * mb)
+
+    let plan = SpeedUpPlanner.makePlan(
+        before: before,
+        after: after,
+        arguments: [25151: "bash ops/backup/incremental_backup.sh", 26000: "rsync -rt cpu:/data /Volumes/Disk"],
+        seconds: 2,
+        apps: [input(archiver)],
+        residualGroups: [],
+        now: now
+    )
+
+    #expect(plan.items.isEmpty)
+    #expect(plan.protectedApps.first(where: { $0.name == "Archiver" })?.reason == "正在读写磁盘")
 }

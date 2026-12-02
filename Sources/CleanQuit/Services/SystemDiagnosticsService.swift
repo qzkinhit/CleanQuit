@@ -6,6 +6,7 @@ struct ExternalMountInfo: Identifiable, Equatable, Hashable {
     let deviceNode: String
     let wholeDiskDevice: String
     let fsType: String
+    var indexingDisabled: Bool = false
 
     var id: String { deviceNode }
 
@@ -39,26 +40,31 @@ struct SystemDiagnosticsReport: Equatable {
     let windowServerBytes: UInt64
     let nonUserSystemBytes: UInt64
     let stuckDaemons: [SystemDaemonEntry]
-    let wedgedExternalMounts: [ExternalMountInfo]
+    let externalMounts: [ExternalMountInfo]
 
     static let spotlightWarningThreshold: UInt64 = 1_024 * 1_048_576 // 1 GB
 
+    /// Only alert on real Spotlight memory bloat (>= 1 GB). Transient `stuck` (`U` disk-wait) states
+    /// happen routinely during normal external HDD backups and must never raise false deadlock alarms.
     var hasSpotlightAnomaly: Bool {
-        spotlightBytes >= Self.spotlightWarningThreshold ||
-        stuckDaemons.contains(where: { $0.command.lowercased().hasPrefix("mds") })
+        spotlightBytes >= Self.spotlightWarningThreshold
     }
 
-    var hasStuckIO: Bool {
-        !stuckDaemons.isEmpty
+    var unindexedExternalMounts: [ExternalMountInfo] {
+        externalMounts.filter { !$0.indexingDisabled }
+    }
+
+    var excludedExternalMounts: [ExternalMountInfo] {
+        externalMounts.filter(\.indexingDisabled)
     }
 
     var hasAlert: Bool {
-        hasSpotlightAnomaly || hasStuckIO
+        hasSpotlightAnomaly
     }
 }
 
 final class SystemDiagnosticsService: @unchecked Sendable {
-    /// Non-blocking mount table inspection using `MNT_NOWAIT` so wedged USB/exFAT volumes never stall CleanQuit.
+    /// Non-blocking mount table inspection using `MNT_NOWAIT` so slow USB/exFAT volumes never stall CleanQuit.
     func collectExternalMounts() -> [ExternalMountInfo] {
         var mntBuf: UnsafeMutablePointer<statfs>?
         let count = Int(getmntinfo(&mntBuf, MNT_NOWAIT))
@@ -80,16 +86,32 @@ final class SystemDiagnosticsService: @unchecked Sendable {
                 $0.withMemoryRebound(to: CChar.self, capacity: Int(MFSTYPENAMELEN)) { String(cString: $0) }
             }
             let wholeDisk = Self.extractWholeDiskDevice(from: mountFrom)
+            let disabled = Self.checkNeverIndexSentinelWithTimeout(mountPoint: mountOn, timeout: 1.0)
             mounts.append(
                 ExternalMountInfo(
                     mountPoint: mountOn,
                     deviceNode: mountFrom,
                     wholeDiskDevice: wholeDisk,
-                    fsType: fsType
+                    fsType: fsType,
+                    indexingDisabled: disabled
                 )
             )
         }
         return mounts
+    }
+
+    private static func checkNeverIndexSentinelWithTimeout(mountPoint: String, timeout: TimeInterval) -> Bool {
+        let sentinelPath = (mountPoint as NSString).appendingPathComponent(".metadata_never_index")
+        let sem = DispatchSemaphore(value: 0)
+        var exists = false
+        DispatchQueue.global(qos: .utility).async {
+            exists = access(sentinelPath, F_OK) == 0
+            sem.signal()
+        }
+        if sem.wait(timeout: .now() + timeout) == .timedOut {
+            return false
+        }
+        return exists
     }
 
     /// Runs off the main thread; inspects root/system daemons via `/usr/bin/top` without prompting for root.
@@ -105,7 +127,7 @@ final class SystemDiagnosticsService: @unchecked Sendable {
                 windowServerBytes: 0,
                 nonUserSystemBytes: 0,
                 stuckDaemons: [],
-                wedgedExternalMounts: []
+                externalMounts: mounts
             )
         }
         return Self.parseTopOutput(output, currentUID: getuid(), externalMounts: mounts)
@@ -237,25 +259,12 @@ final class SystemDiagnosticsService: @unchecked Sendable {
             }
         }
 
-        let hasUVFSStuck = stuckDaemons.contains { $0.command.lowercased().contains("uvfs") }
-        let hasMDSStuck = stuckDaemons.contains { $0.command.lowercased().hasPrefix("mds") }
-
-        let wedgedMounts: [ExternalMountInfo]
-        if hasUVFSStuck {
-            let vfsMounts = externalMounts.filter(\.isUserSpaceVFS)
-            wedgedMounts = vfsMounts.isEmpty ? externalMounts : vfsMounts
-        } else if hasMDSStuck {
-            wedgedMounts = externalMounts
-        } else {
-            wedgedMounts = []
-        }
-
         return SystemDiagnosticsReport(
             spotlightBytes: spotlightBytes,
             windowServerBytes: windowServerBytes,
             nonUserSystemBytes: nonUserBytes,
             stuckDaemons: stuckDaemons,
-            wedgedExternalMounts: wedgedMounts
+            externalMounts: externalMounts
         )
     }
 

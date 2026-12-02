@@ -475,9 +475,9 @@ final class CleanerViewModel: ObservableObject {
                     if drop >= 20 * 1_048_576 {
                         msg += " · 内存与交换区共释放 \(MemoryFormatter.string(fromBytes: drop))"
                     }
-                    if let diag = self.systemDiagnostics, !diag.wedgedExternalMounts.isEmpty {
-                        let names = diag.wedgedExternalMounts.map(\.displayName).joined(separator: "、")
-                        msg += "（若 mdsync 仍因外置盘「\(names)」I/O 死锁驻留，请弹出或拔插该外置盘）"
+                    if let diag = self.systemDiagnostics, !diag.externalMounts.isEmpty {
+                        let names = diag.externalMounts.map(\.displayName).joined(separator: "、")
+                        msg += "（若外置盘「\(names)」再次触发扫描，可点「免索引」通过 mdutil 彻底关闭该盘索引）"
                     }
                     self.statusMessage = msg
                 } else {

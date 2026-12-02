@@ -56,6 +56,8 @@ struct ProcessNode {
     let rootAppBundlePath: String?
     /// User plus system CPU time used so far, in nanoseconds.
     var cpuNanos: UInt64 = 0
+    /// Cumulative disk bytes read + written reported by kernel rusage.
+    var diskIOBytes: UInt64 = 0
     /// Process start time, seconds since 1970.
     var startSeconds: UInt64 = 0
     /// Darwin responsibility owner PID (bridges across setuid `login` and XPC services).
@@ -707,6 +709,7 @@ final class ProcessAnalyzerService {
 
             var footprint: UInt64 = 0
             var cpuNanos: UInt64 = 0
+            var diskIOBytes: UInt64 = 0
             var rusage = rusage_info_v4()
             let rusageStatus = withUnsafeMutablePointer(to: &rusage) {
                 $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { rusagePtr in
@@ -717,6 +720,7 @@ final class ProcessAnalyzerService {
                 footprint = rusage.ri_phys_footprint
                 let ticks = rusage.ri_user_time &+ rusage.ri_system_time
                 cpuNanos = ticks.multipliedReportingOverflow(by: Self.timebase.numer).partialValue / Self.timebase.denom
+                diskIOBytes = rusage.ri_diskio_bytesread &+ rusage.ri_diskio_byteswritten
             } else {
                 var taskInfo = proc_taskinfo()
                 let taskSize = Int32(MemoryLayout<proc_taskinfo>.size)
@@ -734,6 +738,7 @@ final class ProcessAnalyzerService {
                 footprintBytes: footprint,
                 rootAppBundlePath: Self.extractRootAppBundlePath(from: execPath),
                 cpuNanos: cpuNanos,
+                diskIOBytes: diskIOBytes,
                 startSeconds: UInt64(bsdInfo.pbi_start_tvsec),
                 responsiblePID: Self.responsiblePID(of: pid)
             )
