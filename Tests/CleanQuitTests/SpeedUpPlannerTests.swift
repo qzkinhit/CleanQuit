@@ -122,3 +122,119 @@ private func snapshots(_ nodes: [ProcessNode], busy: Set<pid_t> = []) -> ([pid_t
         "/Library/Application Support/Adobe/CoreSyncExtension/Core Sync.app"))
     #expect(ProcessAnalyzerService.isResidualAppBundle("/Applications/Dropbox.app"))
 }
+
+@Test func responsibilityAndBundleSeedBridgesTerminalAndRemoteTmuxTrees() {
+    let analyzer = ProcessAnalyzerService()
+    let termNode = ProcessNode(
+        pid: 690, ppid: 1, uid: 501, name: "Terminal",
+        executablePath: "/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal",
+        footprintBytes: 70 * mb, rootAppBundlePath: "/System/Applications/Utilities/Terminal.app"
+    )
+    // `login` (PID 62386, uid=0) is absent from user nodes; zsh bridges via responsiblePID = 690.
+    let zshNode = ProcessNode(
+        pid: 62424, ppid: 62386, uid: 501, name: "zsh",
+        executablePath: "/bin/zsh", footprintBytes: 10 * mb, rootAppBundlePath: nil,
+        responsiblePID: 690
+    )
+    let claudeNode = ProcessNode(
+        pid: 62690, ppid: 62424, uid: 501, name: "2.1.332",
+        executablePath: "/Users/u/.local/share/claude/versions/2.1.332",
+        footprintBytes: 350 * mb, rootAppBundlePath: nil, responsiblePID: 690
+    )
+    let mcpNode = ProcessNode(
+        pid: 63243, ppid: 62690, uid: 501, name: "node",
+        executablePath: "/Users/u/.npm/_npx/abc/node_modules/.bin/playwright-mcp",
+        footprintBytes: 320 * mb, rootAppBundlePath: nil, responsiblePID: 690
+    )
+    let clashNode = ProcessNode(
+        pid: 691, ppid: 1, uid: 501, name: "clash-verge",
+        executablePath: "/Applications/Clash Verge.app/Contents/MacOS/clash-verge",
+        footprintBytes: 40 * mb, rootAppBundlePath: "/Applications/Clash Verge.app"
+    )
+    let webkitNode = ProcessNode(
+        pid: 1241, ppid: 1, uid: 501, name: "com.apple.WebKit.WebContent",
+        executablePath: "/System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.WebContent.xpc/Contents/MacOS/com.apple.WebKit.WebContent",
+        footprintBytes: 380 * mb, rootAppBundlePath: nil, responsiblePID: 691
+    )
+
+    let nodes: [pid_t: ProcessNode] = [
+        690: termNode, 62424: zshNode, 62690: claudeNode, 63243: mcpNode,
+        691: clashNode, 1241: webkitNode
+    ]
+    let analysis = analyzer.analyzeCollectedNodes(
+        nodes: nodes,
+        candidateApps: [
+            (pid: 690, bundleID: "com.apple.Terminal", bundlePath: "/System/Applications/Utilities/Terminal.app", isProtected: false),
+            (pid: 691, bundleID: "io.github.clash-verge-rev.clash-verge-rev", bundlePath: "/Applications/Clash Verge.app", isProtected: true)
+        ],
+        argumentProvider: { _ in "" },
+        now: now
+    )
+
+    #expect(analysis.metricsByAppPID[690]?.totalFootprintBytes == 750 * mb)
+    #expect(analysis.metricsByAppPID[690]?.processCount == 4)
+    #expect(analysis.metricsByAppPID[691]?.totalFootprintBytes == 420 * mb)
+    // `playwright-mcp` owned by live `claude` must be protected, never flagged as bloated leak.
+    #expect(analysis.reclaimableGroups.isEmpty)
+}
+
+@Test func essentialBloatReclaimsWeChatMiniProgramsAndInputMethodSettingsSafely() {
+    let wechatMain = node(611, parent: 1, name: "WeChat", path: "/Applications/WeChat.app/Contents/MacOS/WeChat", memory: 800 * mb)
+    let appEx = node(2661, parent: 611, name: "WeChatAppEx", path: "/Applications/WeChat.app/Contents/MacOS/WeChatAppEx.app/Contents/MacOS/WeChatAppEx", memory: 200 * mb)
+    let appExGPU = node(2705, parent: 2661, name: "WeChatAppEx Helper (GPU)", path: "/Applications/WeChat.app/Contents/MacOS/WeChatAppEx.app/Contents/Frameworks/H.app/Contents/MacOS/H", memory: 650 * mb)
+    let wetypeSettings = node(79940, parent: 1, name: "WeTypeSettings", path: "/Library/Input Methods/WeType.app/Contents/MacOS/WeTypeSettings.app/Contents/MacOS/WeTypeSettings", memory: 140 * mb)
+    let claude = node(55617, parent: 50, name: "2.1.332", path: "/Users/u/.local/share/claude/versions/2.1.332", memory: 380 * mb)
+    let stalledRsync = node(95784, parent: 1, name: "rsync", path: "/usr/bin/rsync", memory: 180 * mb, start: UInt64(now.timeIntervalSince1970) - 20 * 3600)
+
+    let all = [wechatMain, appEx, appExGPU, wetypeSettings, claude, stalledRsync]
+    let (before, after) = snapshots(all)
+    let wechatItem = app(611, "微信", bundle: "/Applications/WeChat.app", tree: [611, 2661, 2705], memory: 1650 * mb)
+    let wechatInput = SpeedUpAppInput(item: wechatItem, isEssential: true, isKept: false, isFrontmost: false, usedRecently: false)
+
+    let plan = SpeedUpPlanner.makePlan(
+        before: before,
+        after: after,
+        arguments: [55617: "claude --resume abc", 95784: "rsync -rt a6000:/data /Volumes/Disk"],
+        seconds: 2,
+        apps: [wechatInput],
+        residualGroups: [],
+        now: now
+    )
+
+    let bloatItems = plan.items.filter { $0.kind == .essentialBloat }
+    #expect(bloatItems.count == 2)
+    #expect(bloatItems.allSatisfy { $0.preselected })
+
+    let stuckItems = plan.items.filter { $0.kind == .stuckTask }
+    #expect(stuckItems.count == 1)
+    #expect(stuckItems.first?.preselected == false)
+
+    // Claude session is protected, never in items.
+    #expect(!plan.items.contains(where: { $0.processes.keys.contains(55617) }))
+    #expect(plan.protectedApps.contains(where: { $0.id == "agents:coding-cli" }))
+}
+
+@Test func systemDiagnosticsParsesSpotlightBloatAndWedgedExfatMount() {
+    let sampleTop = """
+    Processes: 575 total, 4 running, 2 stuck, 569 sleeping, 3884 threads
+    PID    PPID  UID STATE    MEM   CMPRS COMMAND
+    555    1     0   sleeping 2471M 2441M mds_stores
+    90828  1     0   stuck    2466M 2463M mdsync
+    388    1     88  running  1387M 115M  WindowServer
+    90511  1     0   stuck    62M   25M   UVFSService
+    611    1     501 running  871M  393M  WeChat
+    """
+    let mount = ExternalMountInfo(
+        mountPoint: "/Volumes/新加卷",
+        deviceNode: "/dev/disk4s2",
+        wholeDiskDevice: "/dev/disk4",
+        fsType: "exfat"
+    )
+    let report = SystemDiagnosticsService.parseTopOutput(sampleTop, currentUID: 501, externalMounts: [mount])
+    #expect(report.hasSpotlightAnomaly)
+    #expect(report.hasStuckIO)
+    #expect(report.stuckDaemons.count == 2)
+    #expect(report.wedgedExternalMounts == [mount])
+    #expect(report.spotlightBytes >= 4_900 * mb)
+    #expect(report.windowServerBytes >= 1_300 * mb)
+}

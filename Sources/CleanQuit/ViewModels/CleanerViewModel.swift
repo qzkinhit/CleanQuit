@@ -97,9 +97,16 @@ final class CleanerViewModel: ObservableObject {
     @Published var selectedSpeedUpIDs: Set<String> = []
     @Published var isPlanningSpeedUp: Bool = false
     @Published var isRunningSpeedUp: Bool = false
+    @Published var systemDiagnostics: SystemDiagnosticsReport?
+    @Published var unassignedUserFootprintBytes: UInt64 = 0
+    @Published var isRunningSystemFix: Bool = false
 
     private let appCleaner: AppCleanerService
     private let speedUpService = SpeedUpService()
+    private let diagnosticsService: SystemDiagnosticsService
+    private var lastDiagnosticsAt: Date = .distantPast
+    private var isSamplingDiagnostics: Bool = false
+    private var manuallyUncheckedGroupIDs: Set<String> = []
     /// When each app last came to the front while CleanQuit was running.
     private var lastActivation: [pid_t: Date] = [:]
     static let recentUseWindow: TimeInterval = 10 * 60
@@ -134,6 +141,7 @@ final class CleanerViewModel: ObservableObject {
         hotkeyService: GlobalHotkeyService = GlobalHotkeyService(),
         memoryService: SystemMemoryService = SystemMemoryService(),
         diskImageCleaner: DiskImageCleanerService = DiskImageCleanerService(),
+        diagnosticsService: SystemDiagnosticsService = SystemDiagnosticsService(),
         defaults: UserDefaults = .standard
     ) {
         self.appCleaner = appCleaner
@@ -141,6 +149,7 @@ final class CleanerViewModel: ObservableObject {
         self.hotkeyService = hotkeyService
         self.memoryService = memoryService
         self.diskImageCleaner = diskImageCleaner
+        self.diagnosticsService = diagnosticsService
         self.defaults = defaults
         self.memorySnapshot = memoryService.captureSnapshot()
 
@@ -355,9 +364,20 @@ final class CleanerViewModel: ObservableObject {
         reclaimableGroups.filter { selectedReclaimableIDs.contains($0.id) }
     }
 
+    var totalTrackedAppFootprintBytes: UInt64 {
+        runningApps.reduce(UInt64(0)) { $0 + $1.memoryBytes }
+    }
+
     var estimatedReclaimBytes: UInt64 {
-        let appBytes = appsToQuit.reduce(UInt64(0)) { $0 + $1.memoryBytes }
-        let groupBytes = selectedReclaimableGroups.reduce(UInt64(0)) { $0 + $1.memoryBytes }
+        let quitAppsList = appsToQuit
+        let appBytes = quitAppsList.reduce(UInt64(0)) { $0 + $1.memoryBytes }
+        let coveredPIDs = quitAppsList.reduce(into: Set<pid_t>()) { $0.formUnion($1.associatedPIDs) }
+        let groupBytes = selectedReclaimableGroups.reduce(UInt64(0)) { sum, group in
+            if !coveredPIDs.isDisjoint(with: group.pids) {
+                return sum
+            }
+            return sum + group.memoryBytes
+        }
         return appBytes + groupBytes
     }
 
@@ -368,14 +388,16 @@ final class CleanerViewModel: ObservableObject {
         closeFinderWindows
     }
 
-    func refreshApps() {
+    func refreshApps(forceDiagnostics: Bool = false) {
         memorySnapshot = memoryService.captureSnapshot()
         let scan = appCleaner.scanWorkspace()
         runningApps = scan.apps
         reclaimableGroups = scan.reclaimableGroups
+        unassignedUserFootprintBytes = scan.unassignedUserFootprintBytes
 
         let validGroupIDs = Set(reclaimableGroups.map(\.id))
         selectedReclaimableIDs = selectedReclaimableIDs.intersection(validGroupIDs)
+        manuallyUncheckedGroupIDs = manuallyUncheckedGroupIDs.intersection(validGroupIDs)
         syncDefaultOrphanSelections()
 
         idleDiskImages = diskImageCleaner.findIdleMountedDiskImages(
@@ -385,6 +407,85 @@ final class CleanerViewModel: ObservableObject {
         let activeKeys = Set(runningApps.map(\.persistenceKey))
         selectedAppKeys = selectedAppKeys.intersection(activeKeys)
         forcedEssentialQuitKeys = forcedEssentialQuitKeys.intersection(activeKeys)
+
+        refreshSystemDiagnosticsIfNeeded(force: forceDiagnostics)
+    }
+
+    func refreshSystemDiagnosticsIfNeeded(force: Bool = false) {
+        guard !isSamplingDiagnostics else { return }
+        let now = Date()
+        if !force && now.timeIntervalSince(lastDiagnosticsAt) < 8.0 {
+            return
+        }
+        isSamplingDiagnostics = true
+        let service = diagnosticsService
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let report = service.captureReport()
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.systemDiagnostics = report
+                self.lastDiagnosticsAt = Date()
+                self.isSamplingDiagnostics = false
+            }
+        }
+    }
+
+    func forceEjectWedgedMount(_ mount: ExternalMountInfo) {
+        guard !isRunningSystemFix else { return }
+        isRunningSystemFix = true
+        statusMessage = "正在尝试强制卸载外置盘「\(mount.displayName)」..."
+        let service = diagnosticsService
+        let before = memoryService.captureSnapshot()
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let result = service.forceUnmountExternalDisk(mount)
+            Thread.sleep(forTimeInterval: 0.8)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.refreshApps(forceDiagnostics: true)
+                let after = self.memorySnapshot
+                let drop = (before.usedBytes > after.usedBytes ? before.usedBytes - after.usedBytes : 0)
+                    + (before.swapUsedBytes > after.swapUsedBytes ? before.swapUsedBytes - after.swapUsedBytes : 0)
+                if result.success && drop >= 20 * 1_048_576 {
+                    self.statusMessage = result.message + " · 已释放 \(MemoryFormatter.string(fromBytes: drop))"
+                } else {
+                    self.statusMessage = result.message
+                }
+                self.isRunningSystemFix = false
+            }
+        }
+    }
+
+    func restartSpotlightFromUI() {
+        guard !isRunningSystemFix else { return }
+        isRunningSystemFix = true
+        statusMessage = "请在弹出的系统授权框中确认，以重启 Spotlight 索引服务..."
+        let service = diagnosticsService
+        let before = memoryService.captureSnapshot()
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let result = service.restartSpotlightIndexing()
+            Thread.sleep(forTimeInterval: 1.0)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.refreshApps(forceDiagnostics: true)
+                let after = self.memorySnapshot
+                let drop = (before.usedBytes > after.usedBytes ? before.usedBytes - after.usedBytes : 0)
+                    + (before.swapUsedBytes > after.swapUsedBytes ? before.swapUsedBytes - after.swapUsedBytes : 0)
+                if result.success {
+                    var msg = result.message
+                    if drop >= 20 * 1_048_576 {
+                        msg += " · 内存与交换区共释放 \(MemoryFormatter.string(fromBytes: drop))"
+                    }
+                    if let diag = self.systemDiagnostics, !diag.wedgedExternalMounts.isEmpty {
+                        let names = diag.wedgedExternalMounts.map(\.displayName).joined(separator: "、")
+                        msg += "（若 mdsync 仍因外置盘「\(names)」I/O 死锁驻留，请弹出或拔插该外置盘）"
+                    }
+                    self.statusMessage = msg
+                } else {
+                    self.statusMessage = result.message
+                }
+                self.isRunningSystemFix = false
+            }
+        }
     }
 
     func isCheckedInCurrentMode(_ item: AppItem) -> Bool {
@@ -469,8 +570,12 @@ final class CleanerViewModel: ObservableObject {
     func toggleReclaimableGroup(_ group: ReclaimableProcessGroup) {
         if selectedReclaimableIDs.contains(group.id) {
             selectedReclaimableIDs.remove(group.id)
+            if group.kind.defaultAutoSelected {
+                manuallyUncheckedGroupIDs.insert(group.id)
+            }
         } else {
             selectedReclaimableIDs.insert(group.id)
+            manuallyUncheckedGroupIDs.remove(group.id)
         }
     }
 
@@ -717,9 +822,14 @@ final class CleanerViewModel: ObservableObject {
     }
 
     private func syncDefaultOrphanSelections() {
-        for group in reclaimableGroups where group.kind == .orphanHelper {
+        if !cleanOrphanProcesses {
+            manuallyUncheckedGroupIDs.removeAll()
+        }
+        for group in reclaimableGroups where group.kind.defaultAutoSelected {
             if cleanOrphanProcesses {
-                selectedReclaimableIDs.insert(group.id)
+                if !manuallyUncheckedGroupIDs.contains(group.id) {
+                    selectedReclaimableIDs.insert(group.id)
+                }
             } else {
                 selectedReclaimableIDs.remove(group.id)
             }

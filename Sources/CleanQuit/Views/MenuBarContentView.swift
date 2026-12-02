@@ -44,6 +44,10 @@ struct MenuBarContentView: View {
             headerBar
             memoryCard
 
+            if let diag = viewModel.systemDiagnostics, diag.hasAlert {
+                systemAnomalySection(diag)
+            }
+
             if viewModel.isPlanningSpeedUp || viewModel.speedUpPlan != nil {
                 speedUpSection
             }
@@ -108,7 +112,7 @@ struct MenuBarContentView: View {
             Spacer()
 
             Button {
-                viewModel.refreshApps()
+                viewModel.refreshApps(forceDiagnostics: true)
             } label: {
                 Image(systemName: "arrow.clockwise")
             }
@@ -174,20 +178,100 @@ struct MenuBarContentView: View {
             }
             .frame(height: 6)
 
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 Text("应用 \(MemoryFormatter.string(fromBytes: snap.appMemoryBytes))")
+                Text("联动 \(MemoryFormatter.string(fromBytes: snap.wiredBytes))")
                 Text("压缩 \(MemoryFormatter.string(fromBytes: snap.compressedBytes))")
                 Spacer()
-                Text("交换区 Swap \(MemoryFormatter.string(fromBytes: snap.swapUsedBytes))")
+                Text("Swap \(MemoryFormatter.string(fromBytes: snap.swapUsedBytes))")
                     .foregroundStyle(snap.swapUsedBytes >= 1_073_741_824 ? pressureColor : .secondary)
                     .fontWeight(snap.swapUsedBytes >= 1_073_741_824 ? .medium : .regular)
             }
             .font(.caption2)
             .foregroundStyle(.secondary)
+
+            if let diag = viewModel.systemDiagnostics {
+                let appFootprint = MemoryFormatter.string(fromBytes: viewModel.totalTrackedAppFootprintBytes)
+                let sysFootprint = MemoryFormatter.string(fromBytes: diag.nonUserSystemBytes)
+                let spotlightStr = MemoryFormatter.string(fromBytes: diag.spotlightBytes)
+                let wsStr = MemoryFormatter.string(fromBytes: diag.windowServerBytes)
+                Text("全景账本：应用与常驻 \(appFootprint) · 系统服务 \(sysFootprint)（索引 \(spotlightStr) · 图形 \(wsStr)）")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
         }
         .padding(9)
         .background(Color(nsColor: .controlBackgroundColor))
         .clipShape(RoundedRectangle(cornerRadius: 8))
+    }
+
+    private func systemAnomalySection(_ diag: SystemDiagnosticsReport) -> some View {
+        let stuckNames = Array(Set(diag.stuckDaemons.map(\.command))).sorted().joined(separator: "、")
+        let mountNames = diag.wedgedExternalMounts.map { "\($0.displayName)(\($0.fsType))" }.joined(separator: "、")
+
+        return VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 5) {
+                Image(systemName: "exclamationmark.octagon.fill")
+                    .font(.caption)
+                    .foregroundStyle(.red)
+                Text(
+                    diag.spotlightBytes >= 512 * 1_048_576
+                        ? "系统隐身内存黑洞：Spotlight 索引占 \(MemoryFormatter.string(fromBytes: diag.spotlightBytes))"
+                        : "检测到系统底层 I/O 阻塞进程 (\(stuckNames))"
+                )
+                .font(.caption.weight(.semibold))
+                Spacer()
+            }
+
+            if !diag.wedgedExternalMounts.isEmpty {
+                Text("外置盘「\(mountNames)」文件系统疑似死锁（\(stuckNames) 卡死），不仅吞占大量压缩内存/Swap，还会导致系统与远程画面突然定格。")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if !stuckNames.isEmpty {
+                Text("系统进程 \(stuckNames) 处于内核 I/O 阻塞状态，易引发突发卡顿与高内存占用。")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text("Spotlight 后台索引驻留了大量压缩内存，重启索引服务可立即释放。")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+
+            HStack(spacing: 6) {
+                ForEach(diag.wedgedExternalMounts.prefix(2)) { mount in
+                    Button {
+                        viewModel.forceEjectWedgedMount(mount)
+                    } label: {
+                        Label("强退卡死盘「\(mount.displayName)」", systemImage: "eject.fill")
+                            .font(.caption2)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(viewModel.isRunningSystemFix)
+                }
+
+                if diag.spotlightBytes >= 512 * 1_048_576 {
+                    Button {
+                        viewModel.restartSpotlightFromUI()
+                    } label: {
+                        Label("重启索引释放内存", systemImage: "arrow.triangle.2.circlepath")
+                            .font(.caption2)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.red)
+                    .controlSize(.small)
+                    .disabled(viewModel.isRunningSystemFix)
+                }
+
+                Spacer()
+            }
+        }
+        .padding(8)
+        .background(Color.red.opacity(0.08))
+        .clipShape(RoundedRectangle(cornerRadius: 7))
     }
 
     private var modeBar: some View {
@@ -455,7 +539,7 @@ struct MenuBarContentView: View {
                     Image(systemName: "sparkles")
                         .font(.caption)
                         .foregroundStyle(.orange)
-                    Text("深度回收发现 \(viewModel.reclaimableGroups.count) 组后台进程")
+                    Text("深度回收与常驻瘦身 (\(viewModel.reclaimableGroups.count) 组)")
                         .font(.caption.weight(.medium))
                     if dmgCount > 0 {
                         Text("· \(dmgCount) 个闲置镜像")

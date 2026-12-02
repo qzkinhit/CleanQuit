@@ -4,15 +4,19 @@ import Foundation
 /// What the speed-up check proposes to stop.
 enum SpeedUpItemKind: String, Equatable {
     case orphanTool      // a tool server whose editor or agent has exited
+    case essentialBloat  // detachable mini-program / web / settings helpers of essential apps
     case residualHelper  // background services left behind by an app that has quit
     case idleBrowser     // an automation browser with no CPU activity
+    case stuckTask       // a detached sync/backup task stalled for hours with zero CPU
     case idleApp         // a large app with no activity, quit only when the user ticks it
 
     var badgeText: String {
         switch self {
         case .orphanTool: return "无主工具服务"
+        case .essentialBloat: return "常驻瘦身"
         case .residualHelper: return "退出残留"
         case .idleBrowser: return "自动化浏览器"
+        case .stuckTask: return "挂起任务"
         case .idleApp: return "闲置应用"
         }
     }
@@ -129,6 +133,55 @@ enum SpeedUpPlanner {
         var appTreePIDs: Set<pid_t> = []
         for app in apps { appTreePIDs.formUnion(app.item.associatedPIDs) }
 
+        let frontmostBundlePaths = Set(apps.filter(\.isFrontmost).compactMap(\.item.bundlePath))
+        let frontmostPIDs = Set(apps.filter(\.isFrontmost).map(\.item.pid))
+        let wechatUsedRecently = apps.first(where: { $0.item.bundleIdentifier == "com.tencent.xinWeChat" })?.usedRecently ?? false
+
+        // Detachable bloat inside essential / input-method apps (safe to stop without quitting the host app).
+        for node in after.values where !claimed.contains(node.pid) {
+            if ProcessAnalyzerService.isDetachableWeChatMiniProgramRoot(node, allNodes: after) {
+                guard !frontmostBundlePaths.contains("/Applications/WeChat.app"),
+                      !frontmostPIDs.contains(node.pid) else { continue }
+                var tree = subtree(node.pid)
+                for other in after.values where other.executablePath.contains("/WeChatAppEx.app/") {
+                    tree.insert(other.pid)
+                }
+                guard cpuDelta(tree) < threshold else { continue }
+                let bytes = memory(tree)
+                guard bytes >= 40 * 1_048_576 else { continue }
+                claimed.formUnion(tree)
+                items.append(SpeedUpItem(
+                    id: "essential-bloat:wechat-appex:\(node.pid)",
+                    kind: .essentialBloat,
+                    title: "微信小程序与网页引擎缓存",
+                    detail: wechatUsedRecently
+                        ? "微信最近使用过，勾选后仅清理 \(tree.count) 个小程序/网页子进程，不退微信"
+                        : "包含 \(tree.count) 个空闲 Chromium 子进程，回收不退微信、不掉线",
+                    processes: stamped(tree),
+                    appPID: nil,
+                    memoryBytes: bytes,
+                    preselected: !wechatUsedRecently
+                ))
+            } else if ProcessAnalyzerService.isDetachableInputMethodSettingsRoot(node, allNodes: after) {
+                guard !frontmostPIDs.contains(node.pid), cpuDelta(subtree(node.pid)) < threshold else { continue }
+                let tree = subtree(node.pid)
+                let bytes = memory(tree)
+                guard bytes >= 15 * 1_048_576 else { continue }
+                claimed.formUnion(tree)
+                let prefix = node.executablePath.lowercased().contains("wetype") ? "微信输入法" : "输入法"
+                items.append(SpeedUpItem(
+                    id: "essential-bloat:im-settings:\(node.pid)",
+                    kind: .essentialBloat,
+                    title: "\(prefix)设置面板后台残留",
+                    detail: "关闭设置窗口后仍留驻内存，回收不影响正常打字",
+                    processes: stamped(tree),
+                    appPID: nil,
+                    memoryBytes: bytes,
+                    preselected: true
+                ))
+            }
+        }
+
         // Automation browsers: a browser started with automation flags, outside any app tree the
         // user opened. Stopped automatically only when its controller has exited.
         for node in after.values where !claimed.contains(node.pid) {
@@ -156,6 +209,34 @@ enum SpeedUpPlanner {
             ))
         }
 
+        // Protect all live CLI coding agent sessions (`claude`, `codex`, etc.) and report their combined footprint.
+        var codingAgentRoots: [ProcessNode] = []
+        var codingAgentPIDs: Set<pid_t> = []
+        for node in after.values where ProcessAnalyzerService.isCodingAgentCandidate(node) {
+            if let parent = after[node.ppid], ProcessAnalyzerService.isCodingAgentCandidate(parent) {
+                continue
+            }
+            let args = arguments[node.pid] ?? ""
+            guard ProcessAnalyzerService.isInteractiveCodingAgent(node: node, arguments: args, allNodes: after) else {
+                continue
+            }
+            codingAgentRoots.append(node)
+            let tree = subtree(node.pid)
+            codingAgentPIDs.formUnion(tree)
+            claimed.formUnion(tree)
+        }
+        if !codingAgentRoots.isEmpty {
+            let agentBytes = memory(codingAgentPIDs)
+            if agentBytes >= 50 * 1_048_576 {
+                protectedApps.append(ProtectedApp(
+                    id: "agents:coding-cli",
+                    name: "Claude / AI 终端会话 (\(codingAgentRoots.count) 个)",
+                    reason: "常驻会话保护",
+                    memoryBytes: agentBytes
+                ))
+            }
+        }
+
         // Tool servers left behind by an editor or agent session that has exited.
         for node in after.values where node.ppid == 1 && !claimed.contains(node.pid) && !appTreePIDs.contains(node.pid) {
             let args = arguments[node.pid] ?? ""
@@ -178,6 +259,35 @@ enum SpeedUpPlanner {
                 appPID: nil,
                 memoryBytes: memory(tree),
                 preselected: true
+            ))
+        }
+
+        // Detached sync / backup scripts stalled for 6+ hours with zero CPU (unticked by default).
+        let stalledSyncMinAge: TimeInterval = 6 * 3600
+        for node in after.values where node.ppid == 1 && !claimed.contains(node.pid) && !appTreePIDs.contains(node.pid) {
+            let args = arguments[node.pid] ?? ""
+            let tree = subtree(node.pid)
+            let combinedLower = tree.compactMap { pid -> String? in
+                guard let n = after[pid] else { return nil }
+                return (n.name + " " + n.executablePath + " " + (arguments[pid] ?? "")).lowercased()
+            }.joined(separator: " ")
+            guard combinedLower.contains("rsync") || combinedLower.contains("backup") else { continue }
+            let age = now.timeIntervalSince1970 - Double(node.startSeconds)
+            guard node.startSeconds > 0, age >= stalledSyncMinAge else { continue }
+            guard cpuDelta(tree) == 0 else { continue }
+            let bytes = memory(tree)
+            guard bytes >= 30 * 1_048_576 else { continue }
+            claimed.formUnion(tree)
+            let titleHint = args.isEmpty ? node.name : URL(fileURLWithPath: String(args.split(separator: " ").last ?? Substring(node.name))).lastPathComponent
+            items.append(SpeedUpItem(
+                id: "stuck-task:\(node.pid):\(node.startSeconds)",
+                kind: .stuckTask,
+                title: "后台挂起同步任务 \(titleHint)",
+                detail: "已运行 \(Int(age / 3600)) 小时且 0 CPU 活动，疑似外置盘或网络 I/O 卡住，勾选后终止",
+                processes: stamped(tree),
+                appPID: nil,
+                memoryBytes: bytes,
+                preselected: false
             ))
         }
 
@@ -240,7 +350,14 @@ enum SpeedUpPlanner {
             ))
         }
 
-        let order: [SpeedUpItemKind: Int] = [.orphanTool: 0, .idleBrowser: 1, .residualHelper: 2, .idleApp: 3]
+        let order: [SpeedUpItemKind: Int] = [
+            .essentialBloat: 0,
+            .orphanTool: 1,
+            .idleBrowser: 2,
+            .residualHelper: 3,
+            .stuckTask: 4,
+            .idleApp: 5
+        ]
         items.sort {
             if $0.preselected != $1.preselected { return $0.preselected }
             if order[$0.kind]! != order[$1.kind]! { return order[$0.kind]! < order[$1.kind]! }
@@ -284,7 +401,9 @@ final class SpeedUpService {
             let name = node.name.lowercased()
             let interesting = node.ppid == 1
                 || SpeedUpPlanner.toolInterpreters.contains(name)
+                || ProcessAnalyzerService.isCodingAgentCandidate(node)
                 || name.contains("chrome") || name.contains("chromium") || name.contains("edge")
+                || name.contains("rsync") || name == "bash" || name == "sh"
             if interesting {
                 arguments[node.pid] = ProcessAnalyzerService.arguments(of: node.pid)
             }

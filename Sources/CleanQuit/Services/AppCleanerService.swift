@@ -12,6 +12,7 @@ struct WorkspaceScanResult {
     let apps: [AppItem]
     let reclaimableGroups: [ReclaimableProcessGroup]
     let activeExecutablePaths: [String]
+    let unassignedUserFootprintBytes: UInt64
 }
 
 final class AppCleanerService {
@@ -69,7 +70,11 @@ final class AppCleanerService {
             )
         }
 
-        let analysis = processAnalyzer.analyzeProcesses(candidateApps: candidateTuples)
+        let frontmostPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        let analysis = processAnalyzer.analyzeProcesses(
+            candidateApps: candidateTuples,
+            frontmostPID: frontmostPID
+        )
 
         let items: [AppItem] = rawCandidates
             .filter { !analysis.childSponsoredAppPIDs.contains($0.processIdentifier) }
@@ -93,7 +98,8 @@ final class AppCleanerService {
         return WorkspaceScanResult(
             apps: items,
             reclaimableGroups: analysis.reclaimableGroups,
-            activeExecutablePaths: activeExecPaths
+            activeExecutablePaths: activeExecPaths,
+            unassignedUserFootprintBytes: analysis.unassignedUserFootprintBytes
         )
     }
 
