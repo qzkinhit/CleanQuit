@@ -93,6 +93,31 @@ enum EssentialAppPolicy {
         return essentialKeywords.contains { haystack.contains($0) }
     }
 
+    static func isMeetingApp(
+        name: String,
+        bundleIdentifier: String?,
+        bundlePath: String?
+    ) -> Bool {
+        let meetingBundleIDs: Set<String> = [
+            "com.alibaba.DingTalkMac",
+            "com.tencent.meeting",
+            "com.electron.lark",
+            "com.bytedance.feishu",
+            "us.zoom.xos",
+            "com.microsoft.teams2"
+        ]
+        if let bid = bundleIdentifier, meetingBundleIDs.contains(bid) {
+            return true
+        }
+        let haystack = [
+            name.lowercased(),
+            bundleIdentifier?.lowercased() ?? "",
+            bundlePath?.lowercased() ?? ""
+        ].joined(separator: " ")
+        let keywords = ["dingtalk", "钉钉", "tencentmeeting", "腾讯会议", "feishu", "飞书", "zoom.us"]
+        return keywords.contains { haystack.contains($0) }
+    }
+
     static func resolveAppDisplay(forKey key: String, fallbackName: String? = nil) -> (name: String, icon: NSImage, installed: Bool) {
         let defaultIcon = NSWorkspace.shared.icon(for: .applicationBundle)
         if let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: key) {

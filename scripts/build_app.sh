@@ -23,7 +23,7 @@ if [[ -f "$ROOT_DIR/Resources/AppIcon.icns" ]]; then
 fi
 
 if command -v codesign >/dev/null 2>&1; then
-    codesign --force --deep --sign - "$APP_DIR"
+    codesign --force --deep --identifier io.github.cleanquit.app --sign - "$APP_DIR"
 fi
 
 echo "Done! App bundle created at: $APP_DIR"

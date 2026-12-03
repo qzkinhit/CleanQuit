@@ -17,14 +17,20 @@
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>2.2.0</string>
+    <string>2.3.0</string>
     <key>CFBundleVersion</key>
-    <string>4</string>
+    <string>5</string>
     <key>LSMinimumSystemVersion</key>
     <string>13.0</string>
     <key>LSUIElement</key>
     <true/>
     <key>NSAppleEventsUsageDescription</key>
     <string>CleanQuit 需要自动化权限以一键关闭所有访达 (Finder) 窗口。</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>CleanQuit 需要麦克风权限，以便在面试录屏时同步录入你的回答声音。</string>
+    <key>NSScreenCaptureUsageDescription</key>
+    <string>CleanQuit 需要屏幕录制与系统录音权限，以便轻量录制面试画面与对方会议声音。</string>
+    <key>NSSpeechRecognitionUsageDescription</key>
+    <string>CleanQuit 需要本地语音识别权限，以便在录制结束后利用 Apple 神经网络引擎离线生成分角色面试逐字稿。</string>
 </dict>
 </plist>

@@ -290,3 +290,48 @@ private func snapshots(_ nodes: [ProcessNode], busy: Set<pid_t> = []) -> ([pid_t
     #expect(plan.items.isEmpty)
     #expect(plan.protectedApps.first(where: { $0.name == "Archiver" })?.reason == "正在读写磁盘")
 }
+
+@Test func senseVoiceVADParsingRoleMergingAndMeetingProtection() {
+    let rawInterviewer = """
+    Creating recognizer ...
+    0.742 -- 5.568: 请先简单介绍一下你在数据清洗和 Transformer 方面的项目经历。
+    62.100 -- 66.800: 这里为什么选择了 KV Cache 优化？
+    """
+    let rawCandidate = """
+    6.200 -- 10.100: 好的，我最近主要在做 TabFM 表格基础模型的数据治理。
+    11.500 -- 18.400: 针对脏数据我们设计了自适应权重。
+    """
+
+    let iItems = InterviewTranscriptService.parseSherpaVADOutput(rawInterviewer, speaker: "面试官")
+    let cItems = InterviewTranscriptService.parseSherpaVADOutput(rawCandidate, speaker: "我")
+    #expect(iItems.count == 2)
+    #expect(cItems.count == 2)
+
+    let merged = InterviewTranscriptService.mergeAndSortUtterances(iItems + cItems)
+    #expect(merged.count == 3) // two consecutive candidate segments within 6s are merged cleanly
+    #expect(merged[0].speaker == "面试官")
+    #expect(merged[1].speaker == "我")
+    #expect(merged[1].text.contains("TabFM"))
+    #expect(merged[1].text.contains("自适应权重"))
+    #expect(merged[2].speaker == "面试官")
+
+    let md = InterviewTranscriptService.formatMarkdown(
+        utterances: merged,
+        videoURL: URL(fileURLWithPath: "/tmp/interview.mov"),
+        durationSeconds: 185,
+        generatedAt: now
+    )
+    #expect(md.contains("**[00:00] 面试官**"))
+    #expect(md.contains("**[01:02] 面试官**"))
+
+    #expect(EssentialAppPolicy.isMeetingApp(
+        name: "钉钉",
+        bundleIdentifier: "com.alibaba.DingTalkMac",
+        bundlePath: "/Applications/DingTalk.app"
+    ))
+    #expect(EssentialAppPolicy.isMeetingApp(
+        name: "腾讯会议",
+        bundleIdentifier: "com.tencent.meeting",
+        bundlePath: "/Applications/TencentMeeting.app"
+    ))
+}

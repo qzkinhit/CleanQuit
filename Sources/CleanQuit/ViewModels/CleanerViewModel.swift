@@ -100,6 +100,7 @@ final class CleanerViewModel: ObservableObject {
     @Published var systemDiagnostics: SystemDiagnosticsReport?
     @Published var unassignedUserFootprintBytes: UInt64 = 0
     @Published var isRunningSystemFix: Bool = false
+    let recorder: InterviewRecorderService
 
     private let appCleaner: AppCleanerService
     private let speedUpService = SpeedUpService()
@@ -142,6 +143,7 @@ final class CleanerViewModel: ObservableObject {
         memoryService: SystemMemoryService = SystemMemoryService(),
         diskImageCleaner: DiskImageCleanerService = DiskImageCleanerService(),
         diagnosticsService: SystemDiagnosticsService = SystemDiagnosticsService(),
+        recorder: InterviewRecorderService? = nil,
         defaults: UserDefaults = .standard
     ) {
         self.appCleaner = appCleaner
@@ -150,6 +152,7 @@ final class CleanerViewModel: ObservableObject {
         self.memoryService = memoryService
         self.diskImageCleaner = diskImageCleaner
         self.diagnosticsService = diagnosticsService
+        self.recorder = recorder ?? InterviewRecorderService(defaults: defaults)
         self.defaults = defaults
         self.memorySnapshot = memoryService.captureSnapshot()
 
@@ -237,6 +240,12 @@ final class CleanerViewModel: ObservableObject {
         observeWorkspaceNotifications()
         syncHotkeyRegistration()
         syncLaunchAtLoginState()
+
+        self.recorder.objectWillChange
+            .sink { [weak self] _ in
+                self?.objectWillChange.send()
+            }
+            .store(in: &cancellables)
     }
 
     func isBuiltInEssential(_ item: AppItem) -> Bool {
@@ -251,6 +260,13 @@ final class CleanerViewModel: ObservableObject {
     func isEssential(_ item: AppItem) -> Bool {
         let key = item.persistenceKey
         if whitelistedKeys.contains(key) {
+            return true
+        }
+        if recorder.shouldProtectMeetingApps && EssentialAppPolicy.isMeetingApp(
+            name: item.name,
+            bundleIdentifier: item.bundleIdentifier,
+            bundlePath: item.bundlePath
+        ) {
             return true
         }
         if removedBuiltInEssentialKeys.contains(key) {

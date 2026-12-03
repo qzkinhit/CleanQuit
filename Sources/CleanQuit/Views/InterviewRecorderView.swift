@@ -1,0 +1,332 @@
+import SwiftUI
+
+struct InterviewRecorderView: View {
+    @ObservedObject var recorder: InterviewRecorderService
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            permissionAndEngineCard
+            captureSettingsCard
+            primaryRecordButton
+            scheduleCard
+            recentRecordingsCard
+
+            if let banner = recorder.statusBanner {
+                Text(banner)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(8)
+                    .background(Color.secondary.opacity(0.10))
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+            }
+        }
+    }
+
+    private var permissionAndEngineCard: some View {
+        let asrEngineLabel = InterviewTranscriptService.hasLocalSenseVoiceEngine
+            ? "SenseVoice 大模型离线引擎 (中英高精)"
+            : "Apple 神经网络离线转写"
+
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                permissionBadge(title: "录屏+系统音", granted: recorder.screenPermissionGranted)
+                permissionBadge(title: "麦克风", granted: recorder.micPermissionGranted)
+                Spacer()
+
+                if !recorder.screenPermissionGranted || !recorder.micPermissionGranted {
+                    Button("一键授权") {
+                        recorder.requestPermissionsInteractively()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.mini)
+                }
+
+                Button("试录 5 秒") {
+                    recorder.runFiveSecondSelfTest()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+                .disabled(recorder.isRecording || recorder.isStartingOrStopping)
+                .help("强烈建议面试前点一次试录 5 秒，提前确认系统授权与双路收音正常")
+            }
+
+            HStack(spacing: 4) {
+                Image(systemName: "waveform.badge.magnifyingglass")
+                    .font(.caption2)
+                    .foregroundStyle(.teal)
+                Text("转写引擎：\(asrEngineLabel) · 录制期 0% 额外占用，停录后自动生成分角色 .md")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+        }
+        .padding(8)
+        .background(Color(nsColor: .controlBackgroundColor))
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+    }
+
+    private func permissionBadge(title: String, granted: Bool) -> some View {
+        HStack(spacing: 3) {
+            Image(systemName: granted ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
+                .foregroundStyle(granted ? .green : .orange)
+            Text(title)
+        }
+        .font(.caption2.weight(.medium))
+        .padding(.horizontal, 6)
+        .padding(.vertical, 2)
+        .background((granted ? Color.green : Color.orange).opacity(0.12))
+        .clipShape(Capsule())
+    }
+
+    private var captureSettingsCard: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("画质与收音设置")
+                    .font(.caption.weight(.semibold))
+                Spacer()
+                Text(recorder.qualityPreset.subtitle)
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+            }
+
+            Picker("档位", selection: $recorder.qualityPreset) {
+                ForEach(RecordingQualityPreset.allCases, id: \.self) { preset in
+                    Text(preset.title).tag(preset)
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .disabled(recorder.isRecording)
+
+            HStack(spacing: 12) {
+                Toggle("录钉钉/系统声音(面试官)", isOn: $recorder.captureSystemAudio)
+                    .disabled(recorder.isRecording)
+                Toggle("录麦克风(我)", isOn: $recorder.captureMicrophone)
+                    .disabled(recorder.isRecording)
+                Spacer()
+            }
+            .font(.caption)
+            .toggleStyle(.checkbox)
+
+            HStack(spacing: 12) {
+                Toggle("停录后自动生成「面试官 / 我」分角色逐字稿 (.md)", isOn: $recorder.autoTranscribeOnStop)
+                Spacer()
+            }
+            .font(.caption)
+            .toggleStyle(.checkbox)
+
+            if recorder.isRecording {
+                HStack(spacing: 10) {
+                    audioMeterRow(label: "面试官", level: recorder.systemAudioLevel, tint: .cyan)
+                    audioMeterRow(label: "麦克风", level: recorder.micAudioLevel, tint: .green)
+                }
+                .padding(.top, 2)
+            }
+        }
+        .padding(9)
+        .background(Color(nsColor: .controlBackgroundColor))
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+    }
+
+    private func audioMeterRow(label: String, level: Float, tint: Color) -> some View {
+        HStack(spacing: 5) {
+            Text(label)
+                .font(.system(size: 10))
+                .foregroundStyle(.secondary)
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    RoundedRectangle(cornerRadius: 3)
+                        .fill(Color.secondary.opacity(0.16))
+                    RoundedRectangle(cornerRadius: 3)
+                        .fill(tint)
+                        .frame(width: max(3, geo.size.width * CGFloat(min(max(level, 0), 1))))
+                }
+            }
+            .frame(height: 5)
+        }
+    }
+
+    private var primaryRecordButton: some View {
+        let active = recorder.isRecording
+        let bgColor: Color = active ? .red : .accentColor
+        let sizeNote = recorder.liveFileSizeBytes > 0
+            ? " · \(MemoryFormatter.string(fromBytes: recorder.liveFileSizeBytes))"
+            : ""
+
+        return Button {
+            recorder.toggleRecording()
+        } label: {
+            HStack(spacing: 7) {
+                Spacer()
+                Image(systemName: active ? "stop.circle.fill" : "record.circle")
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(.white)
+                Text(
+                    recorder.isStartingOrStopping
+                        ? "正在处理录屏流…"
+                        : (active
+                            ? "停止面试录制 · \(recorder.formattedElapsed)\(sizeNote)（每5秒防崩存盘）"
+                            : "立即开始轻量面试录屏")
+                )
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.white)
+                Spacer()
+            }
+            .padding(.vertical, 9)
+            .background(bgColor)
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .disabled(recorder.isStartingOrStopping)
+    }
+
+    private var scheduleCard: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Toggle(isOn: $recorder.scheduleConfig.isEnabled) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "alarm.fill")
+                            .foregroundStyle(.orange)
+                        Text("预约定时自动开录（防忘点）")
+                            .font(.caption.weight(.semibold))
+                    }
+                }
+                .toggleStyle(.checkbox)
+
+                Spacer()
+
+                Button("今天 14:58") {
+                    recorder.applyQuickSchedule(daysFromToday: 0, hour: 14, minute: 58)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+
+                Button("明天 14:58") {
+                    recorder.applyQuickSchedule(daysFromToday: 1, hour: 14, minute: 58)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+            }
+
+            HStack(spacing: 8) {
+                DatePicker(
+                    "开录时间",
+                    selection: $recorder.scheduleConfig.targetDate,
+                    displayedComponents: [.date, .hourAndMinute]
+                )
+                .labelsHidden()
+                .controlSize(.small)
+
+                Spacer()
+
+                Picker("自动停止", selection: $recorder.scheduleConfig.autoStopMinutes) {
+                    Text("录 60 分钟").tag(60)
+                    Text("录 90 分钟").tag(90)
+                    Text("录 120 分钟").tag(120)
+                    Text("手动停止").tag(0)
+                }
+                .controlSize(.small)
+                .frame(width: 118)
+            }
+            .font(.caption)
+
+            if let countdown = recorder.scheduleCountdownText {
+                Text("\(countdown) · 期间自动阻止系统休眠并保护钉钉/会议软件不被清理")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.orange)
+            }
+        }
+        .padding(9)
+        .background(Color.orange.opacity(0.06))
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+    }
+
+    private var recentRecordingsCard: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack {
+                Text("最近面试录像与逐字稿")
+                    .font(.caption.weight(.semibold))
+                if recorder.isTranscribing {
+                    ProgressView().controlSize(.mini)
+                    Text("转写中…")
+                        .font(.caption2)
+                        .foregroundStyle(.teal)
+                }
+                Spacer()
+                Button {
+                    recorder.openOutputFolder()
+                } label: {
+                    Label("打开目录", systemImage: "folder")
+                        .font(.caption2)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+            }
+
+            if recorder.recentRecordings.isEmpty {
+                Text("暂无录像 · 保存位置：~/Movies/CleanQuit面试录像")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .padding(.vertical, 6)
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 4) {
+                        ForEach(recorder.recentRecordings) { item in
+                            HStack(spacing: 6) {
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(item.displayName)
+                                        .font(.caption)
+                                        .lineLimit(1)
+                                    Text(item.formattedSize + (item.transcriptURL != nil ? " · 已生成逐字稿" : ""))
+                                        .font(.system(size: 10))
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+
+                                if let mdURL = item.transcriptURL {
+                                    Button("逐字稿") {
+                                        recorder.openFile(mdURL)
+                                    }
+                                    .buttonStyle(.borderedProminent)
+                                    .tint(.teal)
+                                    .controlSize(.mini)
+                                } else if item.rolesAudioURL != nil {
+                                    Button("转文字") {
+                                        recorder.transcribeExistingItem(item)
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.mini)
+                                    .disabled(recorder.isTranscribing)
+                                }
+
+                                Button("播放") {
+                                    recorder.openFile(item.videoURL)
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.mini)
+
+                                Button {
+                                    recorder.revealInFinder(item.videoURL)
+                                } label: {
+                                    Image(systemName: "magnifyingglass")
+                                }
+                                .buttonStyle(.borderless)
+                                .help("在访达中定位文件")
+                            }
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 4)
+                            .background(Color(nsColor: .controlBackgroundColor).opacity(0.75))
+                            .clipShape(RoundedRectangle(cornerRadius: 6))
+                        }
+                    }
+                }
+                .frame(maxHeight: 108)
+            }
+        }
+        .padding(8)
+        .background(Color(nsColor: .controlBackgroundColor).opacity(0.6))
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+    }
+}

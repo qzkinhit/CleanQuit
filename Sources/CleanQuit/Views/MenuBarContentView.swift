@@ -1,8 +1,14 @@
 import SwiftUI
 
+enum MainWorkspaceTab: String, CaseIterable {
+    case cleaner
+    case recorder
+}
+
 struct MenuBarContentView: View {
     @ObservedObject var viewModel: CleanerViewModel
     let autoRefreshOnAppear: Bool
+    @State private var activeTab: MainWorkspaceTab = .cleaner
     @State private var showingSettings: Bool
     @State private var showingSavePreset = false
     @State private var showDeepCleanDetails: Bool
@@ -35,6 +41,8 @@ struct MenuBarContentView: View {
         .onAppear {
             if autoRefreshOnAppear {
                 viewModel.refreshApps()
+                viewModel.recorder.refreshPermissions()
+                viewModel.recorder.reloadRecentRecordings()
             }
         }
     }
@@ -42,57 +50,79 @@ struct MenuBarContentView: View {
     private var mainContent: some View {
         VStack(spacing: 9) {
             headerBar
-            memoryCard
+            workspaceTabSwitcher
 
-            if let diag = viewModel.systemDiagnostics, diag.hasAlert {
-                systemAnomalySection(diag)
+            if activeTab == .recorder {
+                InterviewRecorderView(recorder: viewModel.recorder)
+            } else {
+                cleanerTabContent
             }
-
-            if viewModel.isPlanningSpeedUp || viewModel.speedUpPlan != nil {
-                speedUpSection
-            }
-
-            modeBar
-
-            if showingSavePreset {
-                PresetSheetView(
-                    presetName: $newPresetName,
-                    mode: viewModel.cleanupMode,
-                    targetCount: viewModel.cleanupMode == .keepSelected
-                        ? viewModel.keptAppKeys.count
-                        : viewModel.appsToQuit.count,
-                    onSave: {
-                        viewModel.savePreset(name: newPresetName)
-                        newPresetName = ""
-                        showingSavePreset = false
-                    },
-                    onCancel: {
-                        newPresetName = ""
-                        showingSavePreset = false
-                    }
-                )
-            }
-
-            presetBar
-            searchAndBatchBar
-            appListSection
-
-            if !viewModel.reclaimableGroups.isEmpty || !viewModel.idleDiskImages.isEmpty {
-                deepReclaimSection
-            }
-
-            essentialAppsSection
-
-            Divider()
-            optionsGrid
-
-            if let message = viewModel.statusMessage {
-                statusBanner(message)
-            }
-
-            actionButton
         }
         .padding(13)
+    }
+
+    private var workspaceTabSwitcher: some View {
+        HStack(spacing: 6) {
+            Picker("功能分区", selection: $activeTab) {
+                Text("内存清理").tag(MainWorkspaceTab.cleaner)
+                Text(viewModel.recorder.isRecording ? "面试录屏 · 录制中" : "面试录屏").tag(MainWorkspaceTab.recorder)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+        }
+    }
+
+    @ViewBuilder
+    private var cleanerTabContent: some View {
+        memoryCard
+
+        if let diag = viewModel.systemDiagnostics, diag.hasAlert {
+            systemAnomalySection(diag)
+        }
+
+        if viewModel.isPlanningSpeedUp || viewModel.speedUpPlan != nil {
+            speedUpSection
+        }
+
+        modeBar
+
+        if showingSavePreset {
+            PresetSheetView(
+                presetName: $newPresetName,
+                mode: viewModel.cleanupMode,
+                targetCount: viewModel.cleanupMode == .keepSelected
+                    ? viewModel.keptAppKeys.count
+                    : viewModel.appsToQuit.count,
+                onSave: {
+                    viewModel.savePreset(name: newPresetName)
+                    newPresetName = ""
+                    showingSavePreset = false
+                },
+                onCancel: {
+                    newPresetName = ""
+                    showingSavePreset = false
+                }
+            )
+        }
+
+        presetBar
+        searchAndBatchBar
+        appListSection
+
+        if !viewModel.reclaimableGroups.isEmpty || !viewModel.idleDiskImages.isEmpty {
+            deepReclaimSection
+        }
+
+        essentialAppsSection
+
+        Divider()
+        optionsGrid
+
+        if let message = viewModel.statusMessage {
+            statusBanner(message)
+        }
+
+        actionButton
     }
 
     private var headerBar: some View {

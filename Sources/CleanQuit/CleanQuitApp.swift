@@ -9,9 +9,11 @@ struct CleanQuitApp: App {
             MenuBarContentView(viewModel: viewModel)
         } label: {
             Image(
-                systemName: viewModel.memorySnapshot.pressureLevel == .critical
-                    ? "exclamationmark.triangle.fill"
-                    : "power.circle.fill"
+                systemName: viewModel.recorder.isRecording
+                    ? "record.circle.fill"
+                    : (viewModel.memorySnapshot.pressureLevel == .critical
+                        ? "exclamationmark.triangle.fill"
+                        : "power.circle.fill")
             )
         }
         .menuBarExtraStyle(.window)
