@@ -14,6 +14,7 @@ struct MenuBarContentView: View {
     @State private var showDeepCleanDetails: Bool
     @State private var showEssentialApps: Bool
     @State private var newPresetName = ""
+    @State private var hoveringSpeedUp = false
 
     init(
         viewModel: CleanerViewModel,
@@ -181,11 +182,57 @@ struct MenuBarContentView: View {
                 Button {
                     viewModel.planSpeedUp()
                 } label: {
-                    Label(viewModel.isPlanningSpeedUp ? "检测中" : "一键加速", systemImage: "bolt.fill")
-                        .font(.caption2.weight(.semibold))
+                    HStack(spacing: 3.5) {
+                        Image(systemName: "bolt.fill")
+                            .foregroundStyle(Color(red: 1.0, green: 0.94, blue: 0.45))
+                            .shadow(color: Color.black.opacity(0.28), radius: 1, x: 0, y: 1)
+                        Text(viewModel.isPlanningSpeedUp ? "检测中…" : "一键加速")
+                            .foregroundStyle(.white)
+                            .shadow(color: Color.black.opacity(0.22), radius: 0.8, x: 0, y: 0.8)
+                    }
+                    .font(.caption2.weight(.bold))
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                    .background(
+                        ZStack {
+                            LinearGradient(
+                                colors: [
+                                    Color(red: 1.0, green: 0.60, blue: 0.14),
+                                    Color(red: 0.90, green: 0.33, blue: 0.06)
+                                ],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                            LinearGradient(
+                                colors: [Color.white.opacity(hoveringSpeedUp ? 0.26 : 0.16), .clear],
+                                startPoint: .top,
+                                endPoint: .center
+                            )
+                        }
+                    )
+                    .clipShape(Capsule())
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(
+                                LinearGradient(
+                                    colors: [Color.white.opacity(0.55), Color.black.opacity(0.18)],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                ),
+                                lineWidth: 0.9
+                            )
+                    )
+                    .shadow(color: Color.black.opacity(0.26), radius: 2.2, x: 0, y: 1.5)
+                    .shadow(color: Color(red: 0.95, green: 0.42, blue: 0.08).opacity(hoveringSpeedUp ? 0.62 : 0.45), radius: hoveringSpeedUp ? 6 : 4, x: 0, y: 2.5)
+                    .scaleEffect(hoveringSpeedUp ? 1.03 : 1.0)
+                    .animation(.easeOut(duration: 0.14), value: hoveringSpeedUp)
                 }
-                .buttonStyle(.borderless)
+                .buttonStyle(.plain)
+                .onHover { hovering in
+                    hoveringSpeedUp = hovering
+                }
                 .disabled(viewModel.isPlanningSpeedUp || viewModel.isRunningSpeedUp)
+                .opacity((viewModel.isPlanningSpeedUp || viewModel.isRunningSpeedUp) ? 0.65 : 1.0)
                 .help("检测 2 秒，只回收没有主人且空闲的后台进程，正在使用的应用不动")
 
                 Text(snap.pressureLevel.label)

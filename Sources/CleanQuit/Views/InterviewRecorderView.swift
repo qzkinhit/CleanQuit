@@ -4,8 +4,9 @@ struct InterviewRecorderView: View {
     @ObservedObject var recorder: InterviewRecorderService
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 9) {
+        VStack(alignment: .leading, spacing: 8) {
             permissionAndEngineCard
+            archiveFolderCard
             captureSettingsCard
             primaryRecordButton
             scheduleCard
@@ -49,7 +50,14 @@ struct InterviewRecorderView: View {
                 .buttonStyle(.bordered)
                 .controlSize(.mini)
                 .disabled(recorder.isRecording || recorder.isStartingOrStopping)
-                .help("强烈建议面试前点一次试录 5 秒，提前确认系统授权与双路收音正常")
+                .help("面试前点一次试录 5 秒，确认授权与双路收音正常（单独存入「测试」文件夹）")
+
+                Button("测试目录") {
+                    recorder.openTestOutputFolder()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+                .help("打开 ~/Movies/CleanQuit面试录像/测试（与正式面试目录完全隔离）")
             }
 
             HStack(spacing: 4) {
@@ -78,6 +86,48 @@ struct InterviewRecorderView: View {
         .padding(.vertical, 2)
         .background((granted ? Color.green : Color.orange).opacity(0.12))
         .clipShape(Capsule())
+    }
+
+    private var archiveFolderCard: some View {
+        let preview = recorder.nextFormalRecordingPreview
+        return VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 6) {
+                Image(systemName: "folder.fill.badge.gearshape")
+                    .font(.caption)
+                    .foregroundStyle(.blue)
+                Text("归档目录")
+                    .font(.caption.weight(.semibold))
+
+                TextField("大目录（如：小米面试、蚂蚁面试）", text: $recorder.sessionFolderName)
+                    .textFieldStyle(.roundedBorder)
+                    .controlSize(.small)
+                    .font(.caption)
+                    .disabled(recorder.isRecording)
+
+                TextField("自动\(preview.autoRoundLabel)", text: $recorder.customRoundName)
+                    .textFieldStyle(.roundedBorder)
+                    .controlSize(.small)
+                    .font(.caption)
+                    .frame(width: 82)
+                    .disabled(recorder.isRecording)
+                    .help("留空则自动按一面、二面、三面递增命名；也可手动填如 HR面、加面")
+
+                Button("打开") {
+                    recorder.openCurrentSessionFolder()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+                .help("在访达中打开当前面试大目录")
+            }
+
+            Text("下次保存：\(preview.folderLabel)/\(preview.filePrefix)_时间.mov + .md（试录单独存入「\(InterviewRecorderService.testSubfolderName)/」）")
+                .font(.system(size: 10))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        }
+        .padding(8)
+        .background(Color(nsColor: .controlBackgroundColor))
+        .clipShape(RoundedRectangle(cornerRadius: 8))
     }
 
     private var captureSettingsCard: some View {
@@ -276,10 +326,21 @@ struct InterviewRecorderView: View {
                         ForEach(recorder.recentRecordings) { item in
                             HStack(spacing: 6) {
                                 VStack(alignment: .leading, spacing: 1) {
-                                    Text(item.displayName)
-                                        .font(.caption)
-                                        .lineLimit(1)
-                                    Text(item.formattedSize + (item.transcriptURL != nil ? " · 已生成逐字稿" : ""))
+                                    HStack(spacing: 4) {
+                                        if let folder = item.folderName, !folder.isEmpty {
+                                            Text(folder)
+                                                .font(.system(size: 9, weight: .semibold))
+                                                .foregroundStyle(.blue)
+                                                .padding(.horizontal, 5)
+                                                .padding(.vertical, 1)
+                                                .background(Color.blue.opacity(0.12))
+                                                .clipShape(Capsule())
+                                        }
+                                        Text(item.displayName)
+                                            .font(.caption)
+                                            .lineLimit(1)
+                                    }
+                                    Text(item.formattedSize + (item.transcriptURL != nil ? " · 已生成双角色逐字稿" : ""))
                                         .font(.system(size: 10))
                                         .foregroundStyle(.secondary)
                                 }

@@ -335,3 +335,69 @@ private func snapshots(_ nodes: [ProcessNode], busy: Set<pid_t> = []) -> ([pid_t
         bundlePath: "/Applications/TencentMeeting.app"
     ))
 }
+
+@Test func autoRoundArchivingAndTestFolderIsolation() throws {
+    #expect(InterviewRecorderService.testSubfolderName == "测试")
+
+    let fm = FileManager.default
+    let tempRoot = fm.temporaryDirectory.appendingPathComponent("CleanQuitTest_\(UUID().uuidString)", isDirectory: true)
+    defer { try? fm.removeItem(at: tempRoot) }
+    try fm.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+
+    // 1. Fresh company folder "小米面试" -> auto-starts at "小米一面"
+    let r1 = InterviewRecorderService.resolveFormalSessionDirectory(
+        baseDir: tempRoot,
+        customFolderName: "小米面试",
+        now: now
+    )
+    #expect(r1.folderLabel == "小米面试")
+    #expect(r1.filePrefix == "小米一面")
+    #expect(r1.autoRoundLabel == "一面")
+
+    try fm.createDirectory(at: r1.folderURL, withIntermediateDirectories: true)
+    let v1 = r1.folderURL.appendingPathComponent("小米一面_2026-12-09_15-00-00.mov")
+    try Data("v1".utf8).write(to: v1)
+
+    // 2. Second interview in "小米面试" -> auto-increments to "小米二面"
+    let r2 = InterviewRecorderService.resolveFormalSessionDirectory(
+        baseDir: tempRoot,
+        customFolderName: "小米面试",
+        now: now
+    )
+    #expect(r2.filePrefix == "小米二面")
+    #expect(r2.autoRoundLabel == "二面")
+
+    let v2 = r1.folderURL.appendingPathComponent("小米二面_2026-12-10_15-00-00.mov")
+    try Data("v2".utf8).write(to: v2)
+
+    // 3. Even if round 1 video is deleted, highest existing round ("二面") prevents collision -> "小米三面"
+    try fm.removeItem(at: v1)
+    let r3 = InterviewRecorderService.resolveFormalSessionDirectory(
+        baseDir: tempRoot,
+        customFolderName: "小米面试",
+        now: now
+    )
+    #expect(r3.filePrefix == "小米三面")
+
+    // 4. Custom round override ("HR面" -> "小米HR面", "小米加面" -> "小米加面")
+    let rHR = InterviewRecorderService.resolveFormalSessionDirectory(
+        baseDir: tempRoot,
+        customFolderName: "小米面试",
+        customRoundName: "HR面",
+        now: now
+    )
+    #expect(rHR.filePrefix == "小米HR面")
+
+    // 5. Legacy test migration + formal list isolation from "测试" directory
+    let legacyTest = tempRoot.appendingPathComponent("权限试录_2026-12-08_13-46-23.mov")
+    try Data("test".utf8).write(to: legacyTest)
+    InterviewRecorderService.migrateLegacyTestRecordingsIfNeeded(baseDir: tempRoot)
+
+    #expect(!fm.fileExists(atPath: legacyTest.path))
+    #expect(fm.fileExists(atPath: tempRoot.appendingPathComponent("测试/权限试录_2026-12-08_13-46-23.mov").path))
+
+    let formalItems = InterviewRecorderService.collectFormalRecordings(in: tempRoot, limit: 10)
+    #expect(formalItems.count == 1)
+    #expect(formalItems.first?.displayName == "小米二面_2026-12-10_15-00-00")
+    #expect(formalItems.first?.folderName == "小米面试")
+}

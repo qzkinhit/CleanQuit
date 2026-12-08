@@ -71,6 +71,7 @@ struct RecordedInterviewItem: Identifiable, Equatable {
     let videoURL: URL
     let rolesAudioURL: URL?
     var transcriptURL: URL?
+    let folderName: String?
     let createdAt: Date
     let fileSizeBytes: UInt64
 
@@ -78,6 +79,10 @@ struct RecordedInterviewItem: Identifiable, Equatable {
 
     var displayName: String {
         videoURL.deletingPathExtension().lastPathComponent
+    }
+
+    var parentFolderURL: URL {
+        videoURL.deletingLastPathComponent()
     }
 
     var formattedSize: String {
@@ -143,6 +148,7 @@ private final class RecordingPipelineEngine: NSObject, SCStreamOutput, SCStreamD
     private var micSession: AVCaptureSession?
     private var videoWriter: AVAssetWriter?
     private var videoInput: AVAssetWriterInput?
+    private var pixelAdaptor: AVAssetWriterInputPixelBufferAdaptor?
     private var mixedAudioInput: AVAssetWriterInput?
 
     private var rolesAudioWriter: AVAssetWriter?
@@ -160,11 +166,14 @@ private final class RecordingPipelineEngine: NSObject, SCStreamOutput, SCStreamD
     private var micPopScratch = [Float](repeating: 0, count: 960)
 
     private var mixerTimer: DispatchSourceTimer?
+    private var videoKeepaliveTimer: DispatchSourceTimer?
     private var audioFormatDesc: CMAudioFormatDescription?
 
     private var sessionStarted = false
     private var isStopping = false
     private var startPTS: CMTime = .zero
+    private var lastVideoPTS: CMTime = .zero
+    private var lastCopiedPixelBuffer: CVPixelBuffer?
     private var emittedAudioFrames: Int64 = 0
     private var meterTickCounter = 0
 
@@ -218,7 +227,8 @@ private final class RecordingPipelineEngine: NSObject, SCStreamOutput, SCStreamD
         config.width = targetW
         config.height = targetH
         config.minimumFrameInterval = CMTime(value: 1, timescale: preset.fps)
-        config.queueDepth = 3
+        // Ample IOSurface pool headroom so DingTalk screen sharing + encoder never starve ScreenCaptureKit.
+        config.queueDepth = 8
         config.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
         config.showsCursor = true
         config.capturesAudio = captureSysAudio
@@ -235,12 +245,19 @@ private final class RecordingPipelineEngine: NSObject, SCStreamOutput, SCStreamD
         self.stream = scStream
         try await scStream.startCapture()
 
+        startVideoKeepaliveTimer()
         if captureSysAudio || captureMic {
             startAudioMixerTimer()
         }
     }
 
     func stop() async {
+        videoQueue.sync {
+            isStopping = true
+            videoKeepaliveTimer?.cancel()
+            videoKeepaliveTimer = nil
+            lastCopiedPixelBuffer = nil
+        }
         audioQueue.sync {
             isStopping = true
             mixerTimer?.cancel()
@@ -270,8 +287,10 @@ private final class RecordingPipelineEngine: NSObject, SCStreamOutput, SCStreamD
 
         let compressionProps: [String: Any] = [
             AVVideoAverageBitRateKey: preset.videoBitrate,
-            AVVideoMaxKeyFrameIntervalKey: Int(preset.fps * 4),
-            AVVideoExpectedSourceFrameRateKey: Int(preset.fps)
+            AVVideoMaxKeyFrameIntervalKey: Int(preset.fps * 2),
+            AVVideoExpectedSourceFrameRateKey: Int(preset.fps),
+            // Critical: disable B-frame lookahead retention so frames encode immediately without holding IOSurfaces.
+            AVVideoAllowFrameReorderingKey: false
         ]
         let videoSettings: [String: Any] = [
             AVVideoCodecKey: AVVideoCodecType.hevc,
@@ -281,7 +300,17 @@ private final class RecordingPipelineEngine: NSObject, SCStreamOutput, SCStreamD
         ]
         let vIn = AVAssetWriterInput(mediaType: .video, outputSettings: videoSettings)
         vIn.expectsMediaDataInRealTime = true
+        let adaptorAttrs: [String: Any] = [
+            kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange),
+            kCVPixelBufferWidthKey as String: width,
+            kCVPixelBufferHeightKey as String: height
+        ]
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(
+            assetWriterInput: vIn,
+            sourcePixelBufferAttributes: adaptorAttrs
+        )
         if vWriter.canAdd(vIn) { vWriter.add(vIn) }
+        self.pixelAdaptor = adaptor
 
         if captureSysAudio || captureMic {
             let audioSettings: [String: Any] = [
@@ -583,16 +612,46 @@ private final class RecordingPipelineEngine: NSObject, SCStreamOutput, SCStreamD
         }
     }
 
+    private func startVideoKeepaliveTimer() {
+        let timer = DispatchSource.makeTimerSource(queue: videoQueue)
+        timer.schedule(deadline: .now() + .seconds(1), repeating: .seconds(1), leeway: .milliseconds(100))
+        timer.setEventHandler { [weak self] in
+            self?.emitKeepaliveVideoFrameIfNeeded()
+        }
+        self.videoKeepaliveTimer = timer
+        timer.resume()
+    }
+
+    private func emitKeepaliveVideoFrameIfNeeded() {
+        guard !isStopping,
+              sessionStarted,
+              let lastBuf = lastCopiedPixelBuffer,
+              let vWriter = videoWriter,
+              vWriter.status == .writing,
+              let vIn = videoInput,
+              vIn.isReadyForMoreMediaData,
+              let adaptor = pixelAdaptor else {
+            return
+        }
+        let nowPTS = CMClockGetTime(CMClockGetHostTimeClock())
+        let gap = CMTimeGetSeconds(CMTimeSubtract(nowPTS, lastVideoPTS))
+        guard gap >= 0.95 else { return }
+        if adaptor.append(lastBuf, withPresentationTime: nowPTS) {
+            lastVideoPTS = nowPTS
+        }
+    }
+
     private func handleVideoSampleBuffer(_ sampleBuffer: CMSampleBuffer) {
         guard !isStopping,
               sampleBuffer.isValid,
               CMSampleBufferDataIsReady(sampleBuffer),
-              CMSampleBufferGetImageBuffer(sampleBuffer) != nil,
+              let srcPixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer),
               let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
               let rawStatus = attachments.first?[.status] as? Int,
               SCFrameStatus(rawValue: rawStatus) == .complete,
               let vWriter = videoWriter,
-              let vIn = videoInput else {
+              let vIn = videoInput,
+              let adaptor = pixelAdaptor else {
             return
         }
 
@@ -601,6 +660,7 @@ private final class RecordingPipelineEngine: NSObject, SCStreamOutput, SCStreamD
             vWriter.startSession(atSourceTime: pts)
             rolesAudioWriter?.startSession(atSourceTime: pts)
             startPTS = pts
+            lastVideoPTS = CMTimeSubtract(pts, CMTime(value: 1, timescale: 600))
             sessionStarted = true
             audioQueue.async { [weak self] in
                 self?.sysRing.clear()
@@ -608,8 +668,71 @@ private final class RecordingPipelineEngine: NSObject, SCStreamOutput, SCStreamD
             }
         }
 
-        guard vWriter.status == .writing, vIn.isReadyForMoreMediaData else { return }
-        vIn.append(sampleBuffer)
+        guard vWriter.status == .writing,
+              vIn.isReadyForMoreMediaData,
+              CMTimeCompare(pts, lastVideoPTS) > 0 else {
+            return
+        }
+
+        // Copy out of ScreenCaptureKit's IOSurface into AVAssetWriter's pool immediately so SCStream never starves,
+        // even when DingTalk screen sharing creates competing SCStream compositors.
+        let bufferToAppend = Self.cloneNV12PixelBuffer(srcPixelBuffer, pool: adaptor.pixelBufferPool) ?? srcPixelBuffer
+        if adaptor.append(bufferToAppend, withPresentationTime: pts) {
+            lastVideoPTS = pts
+            lastCopiedPixelBuffer = bufferToAppend
+        }
+    }
+
+    private static func cloneNV12PixelBuffer(_ src: CVPixelBuffer, pool: CVPixelBufferPool?) -> CVPixelBuffer? {
+        var dstOpt: CVPixelBuffer?
+        if let pool {
+            CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &dstOpt)
+        }
+        if dstOpt == nil {
+            let w = CVPixelBufferGetWidth(src)
+            let h = CVPixelBufferGetHeight(src)
+            let fmt = CVPixelBufferGetPixelFormatType(src)
+            CVPixelBufferCreate(kCFAllocatorDefault, w, h, fmt, nil, &dstOpt)
+        }
+        guard let dst = dstOpt else { return nil }
+
+        CVPixelBufferLockBaseAddress(src, .readOnly)
+        CVPixelBufferLockBaseAddress(dst, [])
+        defer {
+            CVPixelBufferUnlockBaseAddress(dst, [])
+            CVPixelBufferUnlockBaseAddress(src, .readOnly)
+        }
+
+        let planeCount = CVPixelBufferGetPlaneCount(src)
+        if planeCount > 0 {
+            for plane in 0..<planeCount {
+                guard let sBase = CVPixelBufferGetBaseAddressOfPlane(src, plane),
+                      let dBase = CVPixelBufferGetBaseAddressOfPlane(dst, plane) else {
+                    return nil
+                }
+                let sStride = CVPixelBufferGetBytesPerRowOfPlane(src, plane)
+                let dStride = CVPixelBufferGetBytesPerRowOfPlane(dst, plane)
+                let rows = CVPixelBufferGetHeightOfPlane(src, plane)
+                let copyBytes = min(sStride, dStride)
+                if sStride == dStride {
+                    memcpy(dBase, sBase, rows * copyBytes)
+                } else {
+                    for r in 0..<rows {
+                        memcpy(dBase.advanced(by: r * dStride), sBase.advanced(by: r * sStride), copyBytes)
+                    }
+                }
+            }
+        } else if let sBase = CVPixelBufferGetBaseAddress(src),
+                  let dBase = CVPixelBufferGetBaseAddress(dst) {
+            let rows = CVPixelBufferGetHeight(src)
+            let sStride = CVPixelBufferGetBytesPerRow(src)
+            let dStride = CVPixelBufferGetBytesPerRow(dst)
+            let copyBytes = min(sStride, dStride)
+            for r in 0..<rows {
+                memcpy(dBase.advanced(by: r * dStride), sBase.advanced(by: r * sStride), copyBytes)
+            }
+        }
+        return dst
     }
 
     private func finalizeWriters() async {
@@ -666,6 +789,12 @@ final class InterviewRecorderService: ObservableObject {
     @Published var autoTranscribeOnStop: Bool {
         didSet { defaults.set(autoTranscribeOnStop, forKey: Keys.autoTranscribeOnStop) }
     }
+    @Published var sessionFolderName: String {
+        didSet { defaults.set(sessionFolderName, forKey: Keys.sessionFolderName) }
+    }
+    @Published var customRoundName: String {
+        didSet { defaults.set(customRoundName, forKey: Keys.customRoundName) }
+    }
     @Published var scheduleConfig: RecordingScheduleConfig {
         didSet {
             persistSchedule()
@@ -674,6 +803,7 @@ final class InterviewRecorderService: ObservableObject {
     }
 
     @Published var recentRecordings: [RecordedInterviewItem] = []
+    @Published var latestTestRecording: RecordedInterviewItem?
     @Published var statusBanner: String?
     @Published var scheduleCountdownText: String?
 
@@ -682,6 +812,7 @@ final class InterviewRecorderService: ObservableObject {
     private var activeEngine: RecordingPipelineEngine?
     private var recordingStartedAt: Date?
     private var activeAutoStopMinutes: Int = 0
+    private var activeRecordingIsTest: Bool = false
     private var tickTimer: Timer?
     private var sleepActivity: NSObjectProtocol?
 
@@ -690,17 +821,142 @@ final class InterviewRecorderService: ObservableObject {
         static let captureSystemAudio = "cleanquit.recorder.captureSystemAudio"
         static let captureMicrophone = "cleanquit.recorder.captureMicrophone"
         static let autoTranscribeOnStop = "cleanquit.recorder.autoTranscribeOnStop"
+        static let sessionFolderName = "cleanquit.recorder.sessionFolderName"
+        static let customRoundName = "cleanquit.recorder.customRoundName"
         static let scheduleConfig = "cleanquit.recorder.scheduleConfig"
     }
 
-    static var outputDirectoryURL: URL {
+    nonisolated static let testSubfolderName = "测试"
+
+    nonisolated static var outputDirectoryURL: URL {
         let movies = FileManager.default.urls(for: .moviesDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Movies")
         return movies.appendingPathComponent("CleanQuit面试录像", isDirectory: true)
     }
 
-    static var tracksSubdirectoryURL: URL {
+    nonisolated static var testOutputDirectoryURL: URL {
+        outputDirectoryURL.appendingPathComponent(testSubfolderName, isDirectory: true)
+    }
+
+    nonisolated static var tracksSubdirectoryURL: URL {
         outputDirectoryURL.appendingPathComponent(".tracks", isDirectory: true)
+    }
+
+    nonisolated static func sanitizeFolderName(_ raw: String) -> String {
+        let illegal = CharacterSet(charactersIn: "/\\:\0")
+        let cleaned = raw
+            .components(separatedBy: illegal)
+            .joined(separator: "-")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        if cleaned == testSubfolderName {
+            return "\(cleaned)_正式"
+        }
+        return cleaned
+    }
+
+    nonisolated static func deriveBrandStem(from folderLabel: String) -> String {
+        if folderLabel.hasPrefix("面试_") {
+            return "面试"
+        }
+        if folderLabel.hasSuffix("面试") && folderLabel.count > 2 {
+            return String(folderLabel.dropLast(2))
+        }
+        return folderLabel
+    }
+
+    nonisolated static func chineseRoundLabel(_ index: Int) -> String {
+        let numerals = ["一面", "二面", "三面", "四面", "五面", "六面", "七面", "八面", "九面", "十面"]
+        if index >= 1 && index <= numerals.count {
+            return numerals[index - 1]
+        }
+        return "第\(max(1, index))面"
+    }
+
+    nonisolated static func parseRoundIndex(in fileNameStem: String) -> Int? {
+        if let regex = try? NSRegularExpression(pattern: #"第(\d+)面"#) {
+            let range = NSRange(fileNameStem.startIndex..<fileNameStem.endIndex, in: fileNameStem)
+            if let match = regex.firstMatch(in: fileNameStem, options: [], range: range),
+               let numRange = Range(match.range(at: 1), in: fileNameStem),
+               let val = Int(fileNameStem[numRange]), val > 0 {
+                return val
+            }
+        }
+        let orderedTokens: [(String, Int)] = [
+            ("十面", 10), ("九面", 9), ("八面", 8), ("七面", 7), ("六面", 6),
+            ("五面", 5), ("四面", 4), ("三面", 3), ("二面", 2), ("一面", 1)
+        ]
+        for (token, idx) in orderedTokens where fileNameStem.contains(token) {
+            return idx
+        }
+        if let regex = try? NSRegularExpression(pattern: #"(?:^|[^0-9])(\d+)面"#) {
+            let range = NSRange(fileNameStem.startIndex..<fileNameStem.endIndex, in: fileNameStem)
+            if let match = regex.firstMatch(in: fileNameStem, options: [], range: range),
+               let numRange = Range(match.range(at: 1), in: fileNameStem),
+               let val = Int(fileNameStem[numRange]), val > 0 {
+                return val
+            }
+        }
+        return nil
+    }
+
+    nonisolated static func nextRoundNumber(in folderURL: URL) -> Int {
+        guard let urls = try? FileManager.default.contentsOfDirectory(
+            at: folderURL,
+            includingPropertiesForKeys: nil,
+            options: [.skipsHiddenFiles]
+        ) else {
+            return 1
+        }
+        let videoStems = urls.compactMap { url -> String? in
+            let ext = url.pathExtension.lowercased()
+            guard ext == "mov" || ext == "mp4" else { return nil }
+            return url.deletingPathExtension().lastPathComponent
+        }
+        let existingCount = videoStems.count
+        let highestParsed = videoStems.compactMap { parseRoundIndex(in: $0) }.max() ?? 0
+        return max(existingCount, highestParsed) + 1
+    }
+
+    nonisolated static func resolveFormalSessionDirectory(
+        baseDir: URL = outputDirectoryURL,
+        customFolderName: String,
+        customRoundName: String = "",
+        now: Date = Date()
+    ) -> (folderURL: URL, folderLabel: String, filePrefix: String, autoRoundLabel: String) {
+        let sanitizedFolder = sanitizeFolderName(customFolderName)
+        let folderLabel: String
+        if !sanitizedFolder.isEmpty {
+            folderLabel = sanitizedFolder
+        } else {
+            let df = DateFormatter()
+            df.dateFormat = "yyyy-MM-dd"
+            folderLabel = "面试_\(df.string(from: now))"
+        }
+        let folderURL = baseDir.appendingPathComponent(folderLabel, isDirectory: true)
+        let brandStem = deriveBrandStem(from: folderLabel)
+        let autoRound = chineseRoundLabel(nextRoundNumber(in: folderURL))
+
+        let sanitizedRound = sanitizeFolderName(customRoundName)
+        let filePrefix: String
+        if !sanitizedRound.isEmpty {
+            if sanitizedRound.hasPrefix(brandStem) || brandStem.isEmpty {
+                filePrefix = sanitizedRound
+            } else {
+                filePrefix = "\(brandStem)\(sanitizedRound)"
+            }
+        } else {
+            filePrefix = "\(brandStem)\(autoRound)"
+        }
+        return (folderURL, folderLabel, filePrefix, autoRound)
+    }
+
+    var nextFormalRecordingPreview: (folderLabel: String, filePrefix: String, autoRoundLabel: String) {
+        let resolved = Self.resolveFormalSessionDirectory(
+            customFolderName: sessionFolderName,
+            customRoundName: customRoundName
+        )
+        return (resolved.folderLabel, resolved.filePrefix, resolved.autoRoundLabel)
     }
 
     init(defaults: UserDefaults = .standard, startTimers: Bool = true) {
@@ -722,6 +978,8 @@ final class InterviewRecorderService: ObservableObject {
         self.autoTranscribeOnStop = defaults.object(forKey: Keys.autoTranscribeOnStop) == nil
             ? true
             : defaults.bool(forKey: Keys.autoTranscribeOnStop)
+        self.sessionFolderName = defaults.string(forKey: Keys.sessionFolderName) ?? ""
+        self.customRoundName = defaults.string(forKey: Keys.customRoundName) ?? ""
 
         if let data = defaults.data(forKey: Keys.scheduleConfig),
            let decoded = try? JSONDecoder().decode(RecordingScheduleConfig.self, from: data) {
@@ -730,6 +988,9 @@ final class InterviewRecorderService: ObservableObject {
             self.scheduleConfig = .defaultTomorrowThreePM()
         }
 
+        if startTimers {
+            Self.migrateLegacyTestRecordingsIfNeeded()
+        }
         refreshPermissions()
         reloadRecentRecordings()
         updateSleepAssertion()
@@ -792,12 +1053,78 @@ final class InterviewRecorderService: ObservableObject {
         NSWorkspace.shared.open(dir)
     }
 
+    func openCurrentSessionFolder() {
+        let resolved = Self.resolveFormalSessionDirectory(
+            customFolderName: sessionFolderName,
+            customRoundName: customRoundName
+        )
+        try? FileManager.default.createDirectory(at: resolved.folderURL, withIntermediateDirectories: true)
+        NSWorkspace.shared.open(resolved.folderURL)
+    }
+
+    func openTestOutputFolder() {
+        let dir = Self.testOutputDirectoryURL
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        NSWorkspace.shared.open(dir)
+    }
+
     func openFile(_ url: URL) {
         NSWorkspace.shared.open(url)
     }
 
     func revealInFinder(_ url: URL) {
         NSWorkspace.shared.activateFileViewerSelecting([url])
+    }
+
+    nonisolated static func migrateLegacyTestRecordingsIfNeeded(baseDir: URL = outputDirectoryURL) {
+        let fm = FileManager.default
+        guard let entries = try? fm.contentsOfDirectory(at: baseDir, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) else {
+            return
+        }
+        let legacyTests = entries.filter { $0.lastPathComponent.hasPrefix("权限试录_") }
+        let oldNamedTestDir = baseDir.appendingPathComponent("5秒试录测试", isDirectory: true)
+        let hasOldTestDir = fm.fileExists(atPath: oldNamedTestDir.path)
+        guard !legacyTests.isEmpty || hasOldTestDir else { return }
+
+        let testDir = baseDir.appendingPathComponent(testSubfolderName, isDirectory: true)
+        let testTracksDir = testDir.appendingPathComponent(".tracks", isDirectory: true)
+        try? fm.createDirectory(at: testTracksDir, withIntermediateDirectories: true)
+
+        if hasOldTestDir, let oldEntries = try? fm.contentsOfDirectory(at: oldNamedTestDir, includingPropertiesForKeys: nil, options: []) {
+            for item in oldEntries {
+                if item.lastPathComponent == ".tracks" {
+                    if let trackFiles = try? fm.contentsOfDirectory(at: item, includingPropertiesForKeys: nil, options: []) {
+                        for tf in trackFiles {
+                            let dest = testTracksDir.appendingPathComponent(tf.lastPathComponent)
+                            if !fm.fileExists(atPath: dest.path) {
+                                try? fm.moveItem(at: tf, to: dest)
+                            }
+                        }
+                    }
+                } else {
+                    let dest = testDir.appendingPathComponent(item.lastPathComponent)
+                    if !fm.fileExists(atPath: dest.path) {
+                        try? fm.moveItem(at: item, to: dest)
+                    }
+                }
+            }
+            try? fm.removeItem(at: oldNamedTestDir)
+        }
+
+        for fileURL in legacyTests {
+            let dest = testDir.appendingPathComponent(fileURL.lastPathComponent)
+            if !fm.fileExists(atPath: dest.path) {
+                try? fm.moveItem(at: fileURL, to: dest)
+            }
+            if fileURL.pathExtension.lowercased() == "mov" {
+                let stem = fileURL.deletingPathExtension().lastPathComponent
+                let legacyRoles = baseDir.appendingPathComponent(".tracks/\(stem).roles.m4a")
+                let destRoles = testTracksDir.appendingPathComponent("\(stem).roles.m4a")
+                if fm.fileExists(atPath: legacyRoles.path) && !fm.fileExists(atPath: destRoles.path) {
+                    try? fm.moveItem(at: legacyRoles, to: destRoles)
+                }
+            }
+        }
     }
 
     func applyQuickSchedule(daysFromToday: Int, hour: Int = 14, minute: Int = 58) {
@@ -809,16 +1136,21 @@ final class InterviewRecorderService: ObservableObject {
             scheduleConfig.isEnabled = true
             let df = DateFormatter()
             df.dateFormat = "MM月dd日 HH:mm"
-            statusBanner = "已开启定时录屏：将于 \(df.string(from: target)) 自动开录"
+            let resolved = Self.resolveFormalSessionDirectory(
+                customFolderName: sessionFolderName,
+                customRoundName: customRoundName,
+                now: target
+            )
+            statusBanner = "已开启定时录屏：将于 \(df.string(from: target)) 自动录为「\(resolved.folderLabel)/\(resolved.filePrefix)」"
         }
     }
 
     func runFiveSecondSelfTest() {
         guard !isRecording, !isStartingOrStopping else { return }
         Task {
-            await startRecordingInternal(prefix: "权限试录", autoStopMinutes: 0)
+            await startRecordingInternal(isTestRecording: true, autoStopMinutes: 0)
             guard isRecording else { return }
-            statusBanner = "正在试录 5 秒（请对着麦克风说句话测试音画与转写）…"
+            statusBanner = "正在试录 5 秒（文件将单独存入「\(Self.testSubfolderName)」子目录）…"
             try? await Task.sleep(nanoseconds: 5_200_000_000)
             if isRecording {
                 await stopRecording()
@@ -832,7 +1164,7 @@ final class InterviewRecorderService: ObservableObject {
             if isRecording {
                 await stopRecording()
             } else {
-                await startRecordingInternal(prefix: "面试录像", autoStopMinutes: 0)
+                await startRecordingInternal(isTestRecording: false, autoStopMinutes: 0)
             }
         }
     }
@@ -846,7 +1178,7 @@ final class InterviewRecorderService: ObservableObject {
         runTranscriptionTask(rolesAudioURL: rolesURL, videoURL: item.videoURL, markdownURL: mdURL)
     }
 
-    private func startRecordingInternal(prefix: String, autoStopMinutes: Int) async {
+    private func startRecordingInternal(isTestRecording: Bool, autoStopMinutes: Int) async {
         guard !isRecording, !isStartingOrStopping else { return }
         isStartingOrStopping = true
         defer { isStartingOrStopping = false }
@@ -866,9 +1198,30 @@ final class InterviewRecorderService: ObservableObject {
         }
         refreshPermissions()
 
+        let now = Date()
+        let sessionDir: URL
+        let prefix: String
+        let folderDisplayLabel: String
+
+        if isTestRecording {
+            sessionDir = Self.testOutputDirectoryURL
+            prefix = "试录"
+            folderDisplayLabel = Self.testSubfolderName
+        } else {
+            let resolved = Self.resolveFormalSessionDirectory(
+                customFolderName: sessionFolderName,
+                customRoundName: customRoundName,
+                now: now
+            )
+            sessionDir = resolved.folderURL
+            prefix = resolved.filePrefix
+            folderDisplayLabel = resolved.folderLabel
+        }
+        let tracksDir = sessionDir.appendingPathComponent(".tracks", isDirectory: true)
+
         do {
-            try FileManager.default.createDirectory(at: Self.outputDirectoryURL, withIntermediateDirectories: true)
-            try FileManager.default.createDirectory(at: Self.tracksSubdirectoryURL, withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(at: sessionDir, withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(at: tracksDir, withIntermediateDirectories: true)
         } catch {
             statusBanner = "创建录像目录失败：\(error.localizedDescription)"
             return
@@ -876,10 +1229,10 @@ final class InterviewRecorderService: ObservableObject {
 
         let df = DateFormatter()
         df.dateFormat = "yyyy-MM-dd_HH-mm-ss"
-        let stamp = df.string(from: Date())
+        let stamp = df.string(from: now)
         let baseName = "\(prefix)_\(stamp)"
-        let videoURL = Self.outputDirectoryURL.appendingPathComponent("\(baseName).mov")
-        let rolesURL = Self.tracksSubdirectoryURL.appendingPathComponent("\(baseName).roles.m4a")
+        let videoURL = sessionDir.appendingPathComponent("\(baseName).mov")
+        let rolesURL = tracksDir.appendingPathComponent("\(baseName).roles.m4a")
 
         let engine = RecordingPipelineEngine(
             videoURL: videoURL,
@@ -904,13 +1257,14 @@ final class InterviewRecorderService: ObservableObject {
         do {
             try await engine.start()
             self.activeEngine = engine
-            self.recordingStartedAt = Date()
+            self.recordingStartedAt = now
             self.activeAutoStopMinutes = autoStopMinutes
+            self.activeRecordingIsTest = isTestRecording
             self.elapsedSeconds = 0
             self.liveFileSizeBytes = 0
             self.isRecording = true
             self.updateSleepAssertion()
-            self.statusBanner = "正在轻量录制中（每 5 秒自动安全落盘）…"
+            self.statusBanner = "正在录制至「\(folderDisplayLabel)」文件夹（每 5 秒自动安全落盘）…"
         } catch {
             self.statusBanner = "启动录屏失败：\(error.localizedDescription)（请确认系统设置 -> 录屏权限已开启）"
         }
@@ -923,21 +1277,28 @@ final class InterviewRecorderService: ObservableObject {
 
         let videoURL = engine.videoURL
         let rolesURL = engine.rolesAudioURL
+        let wasTest = activeRecordingIsTest
         self.activeEngine = nil
         self.isRecording = false
         self.systemAudioLevel = 0
         self.micAudioLevel = 0
         self.activeAutoStopMinutes = 0
+        self.activeRecordingIsTest = false
         self.recordingStartedAt = nil
         self.updateSleepAssertion()
 
         await engine.stop()
+        if !wasTest && !customRoundName.isEmpty {
+            // Reset one-off custom round override (e.g. "HR面") so subsequent recordings resume automatic round numbering.
+            customRoundName = ""
+        }
         isStartingOrStopping = false
         reloadRecentRecordings()
 
         let sizeStr = (try? FileManager.default.attributesOfItem(atPath: videoURL.path)[.size] as? UInt64)
             .map { MemoryFormatter.string(fromBytes: $0) } ?? ""
-        statusBanner = "录像已保存：\(videoURL.lastPathComponent)（\(sizeStr)）"
+        let folderHint = wasTest ? "（已存入 \(Self.testSubfolderName)）" : "（位于「\(videoURL.deletingLastPathComponent().lastPathComponent)」）"
+        statusBanner = "录像已保存：\(videoURL.lastPathComponent) · \(sizeStr)\(folderHint)"
 
         if autoTranscribeOnStop && FileManager.default.fileExists(atPath: rolesURL.path) {
             let mdURL = videoURL.deletingPathExtension().appendingPathExtension("md")
@@ -965,7 +1326,7 @@ final class InterviewRecorderService: ObservableObject {
                 guard let self else { return }
                 self.isTranscribing = false
                 self.reloadRecentRecordings()
-                self.statusBanner = "已生成分角色面试逐字稿：\(outURL.lastPathComponent)"
+                self.statusBanner = "已生成逐字稿：\(outURL.deletingLastPathComponent().lastPathComponent)/\(outURL.lastPathComponent)"
             } catch {
                 guard let self else { return }
                 self.isTranscribing = false
@@ -975,40 +1336,87 @@ final class InterviewRecorderService: ObservableObject {
     }
 
     func reloadRecentRecordings() {
-        let dir = Self.outputDirectoryURL
-        guard let urls = try? FileManager.default.contentsOfDirectory(
-            at: dir,
-            includingPropertiesForKeys: [.creationDateKey, .fileSizeKey],
+        let rootDir = Self.outputDirectoryURL
+        recentRecordings = Self.collectFormalRecordings(in: rootDir, limit: 8)
+        let testItems = Self.collectRecordingsInSingleFolder(
+            folderURL: Self.testOutputDirectoryURL,
+            folderLabel: Self.testSubfolderName
+        )
+        latestTestRecording = testItems.sorted { $0.createdAt > $1.createdAt }.first
+    }
+
+    nonisolated static func collectFormalRecordings(in rootDir: URL, limit: Int = 8) -> [RecordedInterviewItem] {
+        let fm = FileManager.default
+        guard let topEntries = try? fm.contentsOfDirectory(
+            at: rootDir,
+            includingPropertiesForKeys: [.isDirectoryKey, .creationDateKey, .fileSizeKey],
             options: [.skipsHiddenFiles]
         ) else {
-            recentRecordings = []
-            return
+            return []
         }
 
-        let movs = urls.filter { $0.pathExtension.lowercased() == "mov" || $0.pathExtension.lowercased() == "mp4" }
         var items: [RecordedInterviewItem] = []
 
-        for url in movs {
-            let vals = try? url.resourceValues(forKeys: [.creationDateKey, .fileSizeKey])
-            let created = vals?.creationDate ?? Date.distantPast
-            let size = UInt64(max(0, vals?.fileSize ?? 0))
-            let stem = url.deletingPathExtension().lastPathComponent
-            let rolesCandidate = Self.tracksSubdirectoryURL.appendingPathComponent("\(stem).roles.m4a")
-            let mdCandidate = dir.appendingPathComponent("\(stem).md")
+        for entry in topEntries {
+            let name = entry.lastPathComponent
+            if name == testSubfolderName { continue }
 
-            items.append(
-                RecordedInterviewItem(
-                    videoURL: url,
-                    rolesAudioURL: FileManager.default.fileExists(atPath: rolesCandidate.path) ? rolesCandidate : nil,
-                    transcriptURL: FileManager.default.fileExists(atPath: mdCandidate.path) ? mdCandidate : nil,
-                    createdAt: created,
-                    fileSizeBytes: size
-                )
-            )
+            let isDir = (try? entry.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+            if isDir {
+                items.append(contentsOf: collectRecordingsInSingleFolder(folderURL: entry, folderLabel: name))
+            } else {
+                let ext = entry.pathExtension.lowercased()
+                guard ext == "mov" || ext == "mp4", !name.hasPrefix("权限试录_") else { continue }
+                if let item = buildRecordedItem(videoURL: entry, folderURL: rootDir, folderLabel: nil) {
+                    items.append(item)
+                }
+            }
         }
 
         items.sort { $0.createdAt > $1.createdAt }
-        recentRecordings = Array(items.prefix(6))
+        return Array(items.prefix(limit))
+    }
+
+    nonisolated private static func collectRecordingsInSingleFolder(folderURL: URL, folderLabel: String?) -> [RecordedInterviewItem] {
+        guard let urls = try? FileManager.default.contentsOfDirectory(
+            at: folderURL,
+            includingPropertiesForKeys: [.creationDateKey, .fileSizeKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return []
+        }
+        return urls.compactMap { url in
+            let ext = url.pathExtension.lowercased()
+            guard ext == "mov" || ext == "mp4" else { return nil }
+            return buildRecordedItem(videoURL: url, folderURL: folderURL, folderLabel: folderLabel)
+        }
+    }
+
+    nonisolated private static func buildRecordedItem(videoURL: URL, folderURL: URL, folderLabel: String?) -> RecordedInterviewItem? {
+        let vals = try? videoURL.resourceValues(forKeys: [.creationDateKey, .fileSizeKey])
+        let created = vals?.creationDate ?? Date.distantPast
+        let size = UInt64(max(0, vals?.fileSize ?? 0))
+        let stem = videoURL.deletingPathExtension().lastPathComponent
+        let localRoles = folderURL.appendingPathComponent(".tracks/\(stem).roles.m4a")
+        let rootRoles = outputDirectoryURL.appendingPathComponent(".tracks/\(stem).roles.m4a")
+        let resolvedRoles: URL?
+        if FileManager.default.fileExists(atPath: localRoles.path) {
+            resolvedRoles = localRoles
+        } else if FileManager.default.fileExists(atPath: rootRoles.path) {
+            resolvedRoles = rootRoles
+        } else {
+            resolvedRoles = nil
+        }
+        let mdCandidate = folderURL.appendingPathComponent("\(stem).md")
+
+        return RecordedInterviewItem(
+            videoURL: videoURL,
+            rolesAudioURL: resolvedRoles,
+            transcriptURL: FileManager.default.fileExists(atPath: mdCandidate.path) ? mdCandidate : nil,
+            folderName: folderLabel,
+            createdAt: created,
+            fileSizeBytes: size
+        )
     }
 
     private func handleOneSecondTick() {
@@ -1031,7 +1439,7 @@ final class InterviewRecorderService: ObservableObject {
                 let stopMins = scheduleConfig.autoStopMinutes
                 scheduleConfig.isEnabled = false
                 Task {
-                    await startRecordingInternal(prefix: "预约面试录像", autoStopMinutes: stopMins)
+                    await startRecordingInternal(isTestRecording: false, autoStopMinutes: stopMins)
                 }
             } else if remaining > 0 {
                 let totalMins = Int(remaining) / 60

@@ -183,19 +183,37 @@ final class InterviewTranscriptService: @unchecked Sendable {
             "--num-threads=2",
             tempWav.path
         ]
-        let pipe = Pipe()
-        proc.standardOutput = pipe
-        proc.standardError = pipe
+        let outPipe = Pipe()
+        let errPipe = Pipe()
+        proc.standardOutput = outPipe
+        proc.standardError = errPipe
 
         do {
             try proc.run()
         } catch {
             return []
         }
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+
+        var outData = Data()
+        var errData = Data()
+        let group = DispatchGroup()
+        group.enter()
+        DispatchQueue.global(qos: .utility).async {
+            outData = outPipe.fileHandleForReading.readDataToEndOfFile()
+            group.leave()
+        }
+        group.enter()
+        DispatchQueue.global(qos: .utility).async {
+            errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+            group.leave()
+        }
+
         proc.waitUntilExit()
-        guard let output = String(data: data, encoding: .utf8) else { return [] }
-        return Self.parseSherpaVADOutput(output, speaker: speaker)
+        group.wait()
+
+        // Use forgiving UTF-8 decoding on separate stdout/stderr streams so interleaved logs or rare invalid bytes never drop an entire channel.
+        let combined = String(decoding: outData, as: UTF8.self) + "\n" + String(decoding: errData, as: UTF8.self)
+        return Self.parseSherpaVADOutput(combined, speaker: speaker)
     }
 
     static func parseSherpaVADOutput(_ output: String, speaker: String) -> [TranscriptUtterance] {
@@ -231,7 +249,7 @@ final class InterviewTranscriptService: @unchecked Sendable {
         let fmtChunkSize: UInt32 = 16
         let sr = UInt32(sampleRate)
 
-        var header = Data(capacity: 44 + Int(dataBytes))
+        var header = Data(capacity: 44)
         header.append(contentsOf: "RIFF".utf8)
         withUnsafeBytes(of: riffChunkSize.littleEndian) { header.append(contentsOf: $0) }
         header.append(contentsOf: "WAVEfmt ".utf8)
@@ -245,20 +263,31 @@ final class InterviewTranscriptService: @unchecked Sendable {
         header.append(contentsOf: "data".utf8)
         withUnsafeBytes(of: dataBytes.littleEndian) { header.append(contentsOf: $0) }
 
-        var pcm16 = [Int16](repeating: 0, count: numSamples)
-        for i in 0..<numSamples {
-            let clamped = max(-1.0, min(1.0, samples[i]))
-            pcm16[i] = Int16((clamped * 32767.0).rounded())
-        }
-        pcm16.withUnsafeBufferPointer { buf in
-            header.append(UnsafeBufferPointer(
-                start: UnsafeRawPointer(buf.baseAddress)?.assumingMemoryBound(to: UInt8.self),
-                count: numSamples * 2
-            ))
-        }
+        FileManager.default.createFile(atPath: url.path, contents: nil)
+        guard let handle = try? FileHandle(forWritingTo: url) else { return false }
+        defer { try? handle.close() }
 
         do {
-            try header.write(to: url, options: .atomic)
+            try handle.write(contentsOf: header)
+            let batchSize = 32_768
+            var batch = [Int16](repeating: 0, count: batchSize)
+            var offset = 0
+            while offset < numSamples {
+                let count = min(batchSize, numSamples - offset)
+                for i in 0..<count {
+                    let s = samples[offset + i]
+                    let safe = s.isFinite ? max(-1.0, min(1.0, s)) : 0
+                    batch[i] = Int16((safe * 32767.0).rounded())
+                }
+                let chunkData = batch.withUnsafeBufferPointer { buf in
+                    Data(
+                        bytes: UnsafeRawPointer(buf.baseAddress)!,
+                        count: count * MemoryLayout<Int16>.size
+                    )
+                }
+                try handle.write(contentsOf: chunkData)
+                offset += count
+            }
             return true
         } catch {
             return false
