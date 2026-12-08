@@ -781,10 +781,12 @@ enum QuickScreenshotMode: Equatable, Sendable {
         }
     }
 
-    var screencaptureFlags: [String] {
+    func screencaptureFlags(displayIndex: Int) -> [String] {
         switch self {
-        case .interactiveArea: return ["-i", "-x"]
-        case .silentFullScreen: return ["-m", "-x"]
+        case .interactiveArea:
+            return ["-i", "-x"]
+        case .silentFullScreen:
+            return ["-D", "\(max(1, displayIndex))", "-x"]
         }
     }
 }
@@ -849,6 +851,11 @@ final class InterviewRecorderService: ObservableObject {
     private var activeSessionScreenshots: [CapturedInterviewSnapshot] = []
     private var tickTimer: Timer?
     private var sleepActivity: NSObjectProtocol?
+    private let enableLiveProcessHooks: Bool
+    private var didCallCGRequestOnce: Bool = false
+    private var isProbingLivePermission: Bool = false
+    private var permissionWatchUntil: Date = .distantPast
+    private let suppressAutoRelaunch: Bool = CommandLine.arguments.contains("--activated-screen-permission")
 
     private enum Keys {
         static let qualityPreset = "cleanquit.recorder.qualityPreset"
@@ -995,6 +1002,7 @@ final class InterviewRecorderService: ObservableObject {
 
     init(defaults: UserDefaults = .standard, startTimers: Bool = true) {
         self.defaults = defaults
+        self.enableLiveProcessHooks = startTimers
 
         if let raw = defaults.string(forKey: Keys.qualityPreset),
            let decoded = RecordingQualityPreset(rawValue: raw) {
@@ -1029,6 +1037,18 @@ final class InterviewRecorderService: ObservableObject {
         reloadRecentRecordings()
         updateSleepAssertion()
 
+        if startTimers && CommandLine.arguments.contains("--activated-screen-permission") && screenPermissionGranted {
+            statusBanner = "录屏与快捷截图权限已激活生效（固定本地证书签名，后续更新永久免重复授权）"
+        }
+
+        if startTimers && CommandLine.arguments.contains("--request-screen-once") && !screenPermissionGranted {
+            didCallCGRequestOnce = true
+            _ = CGRequestScreenCaptureAccess()
+            permissionWatchUntil = Date().addingTimeInterval(180)
+            openScreenRecordingSettings()
+            statusBanner = "已清理旧权限缓存：请在弹出的系统设置「录屏与系统录音」中打开 CleanQuit 开关（开启后软件将自动重启生效）"
+        }
+
         if startTimers {
             tickTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
                 Task { @MainActor in
@@ -1054,6 +1074,95 @@ final class InterviewRecorderService: ObservableObject {
         micPermissionGranted = (AVCaptureDevice.authorizationStatus(for: .audio) == .authorized)
         speechPermissionGranted = (InterviewTranscriptService.authorizationStatus() == .authorized)
         hasSenseVoiceReady = InterviewTranscriptService.hasLocalSenseVoiceEngine
+
+        if enableLiveProcessHooks && !screenPermissionGranted && !suppressAutoRelaunch {
+            checkAndAutoRelaunchIfPermissionNewlyGranted()
+        }
+    }
+
+    /// Spawns a <10ms fresh child process (`--probe-screen-access`) to query live `tccd` state without SkyLight's
+    /// per-process cache and without ever triggering a permission dialog.
+    private nonisolated static func probeLiveScreenAccessInFreshProcess() -> Bool {
+        guard let exeURL = Bundle.main.executableURL,
+              exeURL.path.contains(".app/Contents/MacOS/") else {
+            return CGPreflightScreenCaptureAccess()
+        }
+        let proc = Process()
+        proc.executableURL = exeURL
+        proc.arguments = ["--probe-screen-access"]
+        proc.standardOutput = FileHandle.nullDevice
+        proc.standardError = FileHandle.nullDevice
+        do {
+            try proc.run()
+            proc.waitUntilExit()
+            return proc.terminationStatus == 0
+        } catch {
+            return false
+        }
+    }
+
+    private func checkAndAutoRelaunchIfPermissionNewlyGranted() {
+        guard enableLiveProcessHooks, !isProbingLivePermission, !screenPermissionGranted, !suppressAutoRelaunch else {
+            return
+        }
+        isProbingLivePermission = true
+        Task { [weak self] in
+            let liveGranted = await Task.detached(priority: .utility) {
+                Self.probeLiveScreenAccessInFreshProcess()
+            }.value
+            guard let self else { return }
+            self.isProbingLivePermission = false
+            if liveGranted && !self.isRecording {
+                self.relaunchAppBundle(extraArgs: ["--activated-screen-permission"])
+            }
+        }
+    }
+
+    private func relaunchAppBundle(extraArgs: [String] = []) {
+        let bundlePath = Bundle.main.bundleURL.path.hasSuffix(".app")
+            ? Bundle.main.bundleURL.path
+            : "/Applications/CleanQuit.app"
+        guard FileManager.default.fileExists(atPath: bundlePath) else { return }
+
+        let escapedArgs = extraArgs.map { "\"\($0)\"" }.joined(separator: " ")
+        let argsClause = escapedArgs.isEmpty ? "" : " --args \(escapedArgs)"
+        let script = "sleep 0.35; /usr/bin/open -n \"\(bundlePath)\"\(argsClause)"
+
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/bin/sh")
+        proc.arguments = ["-c", script]
+        try? proc.run()
+        NSApplication.shared.terminate(nil)
+    }
+
+    private func guideUserToGrantScreenPermission(reason: String) {
+        permissionWatchUntil = Date().addingTimeInterval(180)
+        if !didCallCGRequestOnce {
+            didCallCGRequestOnce = true
+            _ = CGRequestScreenCaptureAccess()
+        }
+        openScreenRecordingSettings()
+        statusBanner = "\(reason)：请在系统设置「录屏与系统录音」中打开 CleanQuit（开启后自动重启生效；若开关已开仍提示，请点面板「修复权限」）"
+    }
+
+    /// Clears stale ad-hoc CDHash records in macOS TCC for `io.github.cleanquit.app` and relaunches cleanly so
+    /// System Settings binds directly to CleanQuit's persistent local developer certificate.
+    func resetAndRepairScreenPermission() {
+        guard !isRecording else { return }
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/tccutil")
+        proc.arguments = ["reset", "ScreenCapture", "io.github.cleanquit.app"]
+        try? proc.run()
+        proc.waitUntilExit()
+        relaunchAppBundle(extraArgs: ["--request-screen-once"])
+    }
+
+    private static func activeDisplayIndexForMouse() -> Int {
+        let mouseLoc = NSEvent.mouseLocation
+        for (idx, screen) in NSScreen.screens.enumerated() where NSMouseInRect(mouseLoc, screen.frame, false) {
+            return idx + 1
+        }
+        return 1
     }
 
     func installOfflineASRModel() {
@@ -1148,6 +1257,21 @@ final class InterviewRecorderService: ObservableObject {
     }
 
     func captureQuickScreenshot(mode: QuickScreenshotMode, dismissPopoverFirst: Bool) {
+        if !CGPreflightScreenCaptureAccess() {
+            Task { [weak self] in
+                guard let self else { return }
+                let liveGranted = await Task.detached(priority: .userInitiated) {
+                    Self.probeLiveScreenAccessInFreshProcess()
+                }.value
+                if liveGranted && !self.suppressAutoRelaunch {
+                    self.relaunchAppBundle(extraArgs: ["--activated-screen-permission"])
+                } else {
+                    self.guideUserToGrantScreenPermission(reason: "快捷截图需要「录屏与系统录音」权限才能截取应用窗口（否则系统仅返回桌面壁纸）")
+                }
+            }
+            return
+        }
+
         let currentElapsed: Int? = isRecording ? elapsedSeconds : nil
         let currentSessionDir: URL? = (isRecording && !activeRecordingIsTest) ? activeSessionDir : nil
         let currentPrefix: String? = (isRecording && !activeRecordingIsTest) ? activeSessionPrefix : nil
@@ -1159,21 +1283,24 @@ final class InterviewRecorderService: ObservableObject {
             elapsedSeconds: currentElapsed,
             mode: mode
         )
+        let displayIdx = Self.activeDisplayIndexForMouse()
 
         if dismissPopoverFirst {
             for window in NSApp.windows where window.isVisible {
-                window.orderOut(nil)
+                let cls = String(describing: type(of: window))
+                if window.level != .statusBar && !cls.contains("StatusBar") {
+                    window.orderOut(nil)
+                }
             }
-            NSApp.deactivate()
         }
 
         Task { [weak self] in
             if dismissPopoverFirst {
-                try? await Task.sleep(nanoseconds: 180_000_000)
+                try? await Task.sleep(nanoseconds: 200_000_000)
             }
             let fileURL = resolved.fileURL
             let shotsDir = resolved.screenshotsDir
-            let flags = mode.screencaptureFlags
+            let flags = mode.screencaptureFlags(displayIndex: displayIdx)
             let captured = await Task.detached(priority: .userInitiated) { () -> Bool in
                 try? FileManager.default.createDirectory(at: shotsDir, withIntermediateDirectories: true)
                 let proc = Process()
@@ -1210,22 +1337,29 @@ final class InterviewRecorderService: ObservableObject {
     }
 
     func requestPermissionsInteractively() {
-        if !CGPreflightScreenCaptureAccess() {
-            _ = CGRequestScreenCaptureAccess()
-        }
-        Task {
+        Task { [weak self] in
+            guard let self else { return }
             if AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined {
                 _ = await AVCaptureDevice.requestAccess(for: .audio)
             }
-            if InterviewTranscriptService.authorizationStatus() == .notDetermined {
+            if !InterviewTranscriptService.hasLocalSenseVoiceEngine &&
+                InterviewTranscriptService.authorizationStatus() == .notDetermined {
                 _ = await InterviewTranscriptService.requestAuthorization()
             }
-            refreshPermissions()
-            if !screenPermissionGranted {
-                statusBanner = "请在系统设置「录屏与系统录音」中勾选允许 CleanQuit（授权后重开一次即永久生效）"
-            } else {
-                statusBanner = "录屏、麦克风与离线语音转写权限均已就绪"
+            if !CGPreflightScreenCaptureAccess() {
+                let liveGranted = await Task.detached(priority: .userInitiated) {
+                    Self.probeLiveScreenAccessInFreshProcess()
+                }.value
+                if liveGranted && !self.suppressAutoRelaunch {
+                    self.relaunchAppBundle(extraArgs: ["--activated-screen-permission"])
+                    return
+                }
+                self.guideUserToGrantScreenPermission(reason: "需要开启录屏与截屏权限")
+                self.refreshPermissions()
+                return
             }
+            self.refreshPermissions()
+            self.statusBanner = "录屏、快捷截图与麦克风权限均已就绪"
         }
     }
 
@@ -1372,13 +1506,15 @@ final class InterviewRecorderService: ObservableObject {
         defer { isStartingOrStopping = false }
 
         if !CGPreflightScreenCaptureAccess() {
-            _ = CGRequestScreenCaptureAccess()
-            refreshPermissions()
-            if !screenPermissionGranted {
-                statusBanner = "尚未授予录屏权限：请在弹出的系统设置中勾选 CleanQuit 后重试"
-                openScreenRecordingSettings()
+            let liveGranted = await Task.detached(priority: .userInitiated) {
+                Self.probeLiveScreenAccessInFreshProcess()
+            }.value
+            if liveGranted && !suppressAutoRelaunch {
+                relaunchAppBundle(extraArgs: ["--activated-screen-permission"])
                 return
             }
+            guideUserToGrantScreenPermission(reason: "尚未授予录屏权限")
+            return
         }
 
         if captureMicrophone && AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined {
@@ -1621,7 +1757,14 @@ final class InterviewRecorderService: ObservableObject {
         )
     }
 
+    private var tickCounter: Int = 0
+
     private func handleOneSecondTick() {
+        tickCounter += 1
+        if !screenPermissionGranted && Date() < permissionWatchUntil && tickCounter % 2 == 0 {
+            checkAndAutoRelaunchIfPermissionNewlyGranted()
+        }
+
         if isRecording, let started = recordingStartedAt {
             elapsedSeconds = max(0, Int(Date().timeIntervalSince(started)))
             if elapsedSeconds % 3 == 0, let url = activeEngine?.videoURL,

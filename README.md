@@ -169,7 +169,7 @@
 - **编译环境**（仅源码构建需要）：Swift 5.9+（Xcode 或 Xcode Command Line Tools）
 
 ### 方式一：下载预编译包直接安装（推荐）
-1. 前往 [GitHub Releases](https://github.com/qzkinhit/CleanQuit/releases) 下载最新版本的 `CleanQuit-v2.4.0-macos-arm64.zip`。
+1. 前往 [GitHub Releases](https://github.com/qzkinhit/CleanQuit/releases) 下载最新版本的 `CleanQuit-v2.4.1-macos-arm64.zip`。
 2. 解压后将 `CleanQuit.app` 拖入 `/Applications`（应用程序）目录并双击启动，顶栏即出现内存芯片图标。
 3. 如需使用**高精度离线大模型转写**，切换到「面试录屏」标签页点击 **「一键配置高精模型」** 即可自动完成部署。
 

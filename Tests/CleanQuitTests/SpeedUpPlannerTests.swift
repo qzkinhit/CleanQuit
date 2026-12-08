@@ -406,6 +406,8 @@ private func snapshots(_ nodes: [ProcessNode], busy: Set<pid_t> = []) -> ([pid_t
     #expect(HotkeyCombo.defaultCleanup.displayString == "⌥⌘K")
     #expect(HotkeyCombo.defaultAreaScreenshot.displayString == "⌥⌘A")
     #expect(HotkeyCombo.defaultFullScreenshot.displayString == "⌥⌘S")
+    #expect(QuickScreenshotMode.interactiveArea.screencaptureFlags(displayIndex: 1) == ["-i", "-x"])
+    #expect(QuickScreenshotMode.silentFullScreen.screencaptureFlags(displayIndex: 2) == ["-D", "2", "-x"])
 
     let tempRoot = FileManager.default.temporaryDirectory.appendingPathComponent("CQShot_\(UUID().uuidString)", isDirectory: true)
     defer { try? FileManager.default.removeItem(at: tempRoot) }

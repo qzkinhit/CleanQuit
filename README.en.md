@@ -120,7 +120,7 @@ Capture fleeting shared PPT diagrams, system-design prompts, or coding problems 
 - **Build Tools** (source build only): Swift 5.9+ (Xcode or Command Line Tools)
 
 ### Option 1: Prebuilt Release (Recommended)
-1. Download `CleanQuit-v2.4.0-macos-arm64.zip` from [GitHub Releases](https://github.com/qzkinhit/CleanQuit/releases).
+1. Download `CleanQuit-v2.4.1-macos-arm64.zip` from [GitHub Releases](https://github.com/qzkinhit/CleanQuit/releases).
 2. Unzip, drag `CleanQuit.app` into `/Applications`, and launch it.
 3. *(Optional)* Switch to the **面试录屏 (Interview Recorder)** tab and click **"一键配置高精模型"** to auto-install the offline `SenseVoiceSmall + Silero VAD` speech engine in one click.
 

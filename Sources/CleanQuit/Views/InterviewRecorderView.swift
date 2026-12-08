@@ -46,6 +46,15 @@ struct InterviewRecorderView: View {
                     .controlSize(.mini)
                 }
 
+                if !recorder.screenPermissionGranted {
+                    Button("修复权限") {
+                        recorder.resetAndRepairScreenPermission()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                    .help("若系统设置中已打开 CleanQuit 仍重复询问或截屏仅壁纸，点此一键清理旧签名权限缓存并重启绑定")
+                }
+
                 Button("试录 5 秒") {
                     recorder.runFiveSecondSelfTest()
                 }
