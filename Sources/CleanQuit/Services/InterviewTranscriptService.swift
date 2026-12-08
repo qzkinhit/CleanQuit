@@ -8,10 +8,17 @@ struct TranscriptUtterance: Equatable {
     let text: String
 }
 
+struct CapturedInterviewSnapshot: Equatable {
+    let elapsedSeconds: Int?
+    let modeLabel: String
+    let fileURL: URL
+}
+
 enum TranscriptError: LocalizedError {
     case recognizerUnavailable
     case notAuthorized
     case unreadableAudio
+    case asrDownloadFailed(String)
 
     var errorDescription: String? {
         switch self {
@@ -21,6 +28,8 @@ enum TranscriptError: LocalizedError {
             return "尚未开启「语音识别」权限，请在系统设置 -> 隐私与安全性 -> 语音识别中允许 CleanQuit"
         case .unreadableAudio:
             return "无法读取面试音轨文件"
+        case .asrDownloadFailed(let detail):
+            return "自动下载离线语音模型失败：\(detail)"
         }
     }
 }
@@ -36,8 +45,17 @@ final class InterviewTranscriptService: @unchecked Sendable {
         let tokensPath: String
     }
 
+    static var defaultASRDirectoryURL: URL {
+        URL(fileURLWithPath: NSHomeDirectory())
+            .appendingPathComponent("Library/Application Support/CleanQuit/asr", isDirectory: true)
+    }
+
     private static var senseVoicePaths: LocalSenseVoicePaths? {
-        let base = (NSHomeDirectory() as NSString).appendingPathComponent("Library/Application Support/CleanQuit/asr")
+        resolveSenseVoicePaths(in: defaultASRDirectoryURL)
+    }
+
+    private static func resolveSenseVoicePaths(in baseURL: URL) -> LocalSenseVoicePaths? {
+        let base = baseURL.path
         let fm = FileManager.default
         let vad = (base as NSString).appendingPathComponent("silero_vad.onnx")
         guard fm.fileExists(atPath: vad),
@@ -70,6 +88,87 @@ final class InterviewTranscriptService: @unchecked Sendable {
         senseVoicePaths != nil
     }
 
+    /// Downloads and extracts `sherpa-onnx` + `SenseVoiceSmall (int8)` + `silero_vad.onnx` into
+    /// `~/Library/Application Support/CleanQuit/asr/` with atomic temp files and quarantine cleanup.
+    static func installLocalSenseVoiceEngine(
+        targetDir: URL = defaultASRDirectoryURL,
+        onProgress: @escaping @Sendable (String) -> Void
+    ) throws {
+        let fm = FileManager.default
+        try fm.createDirectory(at: targetDir, withIntermediateDirectories: true)
+
+        #if arch(arm64)
+        let sherpaArchive = "sherpa-onnx-v2.0.3-osx-arm64-shared-no-tts"
+        #else
+        let sherpaArchive = "sherpa-onnx-v2.0.3-osx-universal2-shared-no-tts"
+        #endif
+        let sherpaURL = "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.3/\(sherpaArchive).tar.bz2"
+        let modelName = "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09"
+        let modelURL = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/\(modelName).tar.bz2"
+        let vadURL = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx"
+
+        let vadFile = targetDir.appendingPathComponent("silero_vad.onnx")
+        if !fm.fileExists(atPath: vadFile.path) {
+            onProgress("正在配置离线语音大模型 (1/3)：下载 Silero VAD (~0.6 MB)…")
+            let part = targetDir.appendingPathComponent("silero_vad.onnx.part")
+            try? fm.removeItem(at: part)
+            try runCommand("/usr/bin/curl", args: ["-fL", "--retry", "5", "--retry-all-errors", "--connect-timeout", "15", "-o", part.path, vadURL], cwd: targetDir)
+            try fm.moveItem(at: part, to: vadFile)
+        }
+
+        let sherpaBin = targetDir.appendingPathComponent("\(sherpaArchive)/bin/sherpa-onnx-vad-with-offline-asr")
+        if !fm.isExecutableFile(atPath: sherpaBin.path) {
+            onProgress("正在配置离线语音大模型 (2/3)：下载 sherpa-onnx 推理引擎 (~22 MB)…")
+            let archivePart = targetDir.appendingPathComponent("\(sherpaArchive).tar.bz2.part")
+            let archiveFile = targetDir.appendingPathComponent("\(sherpaArchive).tar.bz2")
+            try? fm.removeItem(at: archivePart)
+            try? fm.removeItem(at: archiveFile)
+            try runCommand("/usr/bin/curl", args: ["-fL", "--retry", "5", "--retry-all-errors", "--connect-timeout", "15", "-o", archivePart.path, sherpaURL], cwd: targetDir)
+            try fm.moveItem(at: archivePart, to: archiveFile)
+            try runCommand("/usr/bin/tar", args: ["-xjf", archiveFile.path], cwd: targetDir)
+            try? fm.removeItem(at: archiveFile)
+            _ = try? runCommand("/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", targetDir.appendingPathComponent(sherpaArchive).path], cwd: targetDir)
+        }
+
+        let modelFile = targetDir.appendingPathComponent("\(modelName)/model.int8.onnx")
+        if !fm.fileExists(atPath: modelFile.path) {
+            onProgress("正在配置离线语音大模型 (3/3)：下载 SenseVoiceSmall int8 模型 (~156 MB)…")
+            let archivePart = targetDir.appendingPathComponent("\(modelName).tar.bz2.part")
+            let archiveFile = targetDir.appendingPathComponent("\(modelName).tar.bz2")
+            try? fm.removeItem(at: archivePart)
+            try? fm.removeItem(at: archiveFile)
+            try runCommand("/usr/bin/curl", args: ["-fL", "--retry", "5", "--retry-all-errors", "--connect-timeout", "15", "-o", archivePart.path, modelURL], cwd: targetDir)
+            try fm.moveItem(at: archivePart, to: archiveFile)
+            onProgress("正在解压校验 SenseVoiceSmall 离线模型…")
+            try runCommand("/usr/bin/tar", args: ["-xjf", archiveFile.path], cwd: targetDir)
+            try? fm.removeItem(at: archiveFile)
+            _ = try? runCommand("/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", targetDir.appendingPathComponent(modelName).path], cwd: targetDir)
+        }
+
+        guard resolveSenseVoicePaths(in: targetDir) != nil else {
+            throw TranscriptError.asrDownloadFailed("模型解压后校验未通过，请检查磁盘空间或网络后重试")
+        }
+    }
+
+    @discardableResult
+    private static func runCommand(_ launchPath: String, args: [String], cwd: URL) throws -> Int32 {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: launchPath)
+        proc.arguments = args
+        proc.currentDirectoryURL = cwd
+        let errPipe = Pipe()
+        proc.standardError = errPipe
+        proc.standardOutput = FileHandle.nullDevice
+        try proc.run()
+        let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+        proc.waitUntilExit()
+        if proc.terminationStatus != 0 {
+            let msg = String(decoding: errData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            throw TranscriptError.asrDownloadFailed(msg.isEmpty ? "exit \(proc.terminationStatus)" : String(msg.suffix(180)))
+        }
+        return proc.terminationStatus
+    }
+
     static func authorizationStatus() -> SFSpeechRecognizerAuthorizationStatus {
         SFSpeechRecognizer.authorizationStatus()
     }
@@ -83,12 +182,13 @@ final class InterviewTranscriptService: @unchecked Sendable {
     }
 
     /// Transcribes a 2-channel role-separated `.m4a` file (`ch0 = 面试官`, `ch1 = 我`) AFTER recording finishes,
-    /// preferring local SenseVoiceSmall + Silero VAD (WeType/Tongyi-grade Chinese-English accuracy, 0 resident RAM)
+    /// preferring local SenseVoiceSmall + Silero VAD (high-accuracy bilingual technical speech recognition, 0 resident RAM)
     /// and falling back to Apple Silicon `SFSpeechRecognizer` when SenseVoice is absent.
     func transcribeRoleSeparatedAudio(
         rolesAudioURL: URL,
         videoURL: URL,
         outputMarkdownURL: URL,
+        snapshots: [CapturedInterviewSnapshot] = [],
         onProgress: @escaping @Sendable (String) -> Void
     ) async throws -> URL {
         let (leftSamples, rightSamples, sampleRate, durationSec) = try extractStereoChannels(from: rolesAudioURL)
@@ -150,6 +250,7 @@ final class InterviewTranscriptService: @unchecked Sendable {
             videoURL: videoURL,
             durationSeconds: durationSec,
             engineName: engineLabel,
+            snapshots: snapshots,
             generatedAt: Date()
         )
         try markdown.write(to: outputMarkdownURL, atomically: true, encoding: .utf8)
@@ -548,6 +649,7 @@ final class InterviewTranscriptService: @unchecked Sendable {
         videoURL: URL,
         durationSeconds: Double,
         engineName: String = "SenseVoiceSmall 本地大模型（系统音=面试官 / 麦克风=我）",
+        snapshots: [CapturedInterviewSnapshot] = [],
         generatedAt: Date
     ) -> String {
         let df = DateFormatter()
@@ -564,12 +666,34 @@ final class InterviewTranscriptService: @unchecked Sendable {
             "- **识别引擎**：\(engineName)",
             "",
             "> 复盘建议：可将下方对话直接发给 Claude / Antigravity，让其逐题分析面试官考察意图、指出回答薄弱点并给出STAR法则优化版。",
-            "",
+            ""
+        ]
+
+        if !snapshots.isEmpty {
+            lines.append("---")
+            lines.append("")
+            lines.append("## 面试快捷截图 (\(snapshots.count))")
+            lines.append("")
+            let parentDir = videoURL.deletingLastPathComponent().path
+            for snap in snapshots {
+                let tsLabel = snap.elapsedSeconds.map { "[\(formatTimestamp(Double($0)))] " } ?? ""
+                let relPath: String
+                if snap.fileURL.path.hasPrefix(parentDir + "/") {
+                    relPath = String(snap.fileURL.path.dropFirst(parentDir.count + 1))
+                } else {
+                    relPath = snap.fileURL.path
+                }
+                lines.append("- **\(tsLabel)\(snap.modeLabel)**：[\(snap.fileURL.lastPathComponent)](\(relPath))")
+            }
+            lines.append("")
+        }
+
+        lines.append(contentsOf: [
             "---",
             "",
             "## 对话时间轴",
             ""
-        ]
+        ])
 
         if utterances.isEmpty {
             lines.append("_（本次录制未检测到有效人声对白）_")

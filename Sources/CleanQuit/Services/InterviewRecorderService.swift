@@ -763,11 +763,42 @@ private final class RecordingPipelineEngine: NSObject, SCStreamOutput, SCStreamD
     }
 }
 
+enum QuickScreenshotMode: Equatable, Sendable {
+    case interactiveArea
+    case silentFullScreen
+
+    var fileTag: String {
+        switch self {
+        case .interactiveArea: return "框选"
+        case .silentFullScreen: return "快拍"
+        }
+    }
+
+    var markdownLabel: String {
+        switch self {
+        case .interactiveArea: return "框选截图"
+        case .silentFullScreen: return "静默快拍"
+        }
+    }
+
+    var screencaptureFlags: [String] {
+        switch self {
+        case .interactiveArea: return ["-i", "-x"]
+        case .silentFullScreen: return ["-m", "-x"]
+        }
+    }
+}
+
 @MainActor
 final class InterviewRecorderService: ObservableObject {
     @Published var isRecording: Bool = false
     @Published var isStartingOrStopping: Bool = false
     @Published var isTranscribing: Bool = false
+    @Published var isInstallingASRModel: Bool = false
+    @Published var hasSenseVoiceReady: Bool = InterviewTranscriptService.hasLocalSenseVoiceEngine
+    @Published var areaHotkeyDisplay: String = "⌥⌘A"
+    @Published var fullHotkeyDisplay: String = "⌥⌘S"
+    @Published var latestScreenshotURL: URL?
     @Published var elapsedSeconds: Int = 0
     @Published var liveFileSizeBytes: UInt64 = 0
     @Published var systemAudioLevel: Float = 0
@@ -813,6 +844,9 @@ final class InterviewRecorderService: ObservableObject {
     private var recordingStartedAt: Date?
     private var activeAutoStopMinutes: Int = 0
     private var activeRecordingIsTest: Bool = false
+    private var activeSessionDir: URL?
+    private var activeSessionPrefix: String?
+    private var activeSessionScreenshots: [CapturedInterviewSnapshot] = []
     private var tickTimer: Timer?
     private var sleepActivity: NSObjectProtocol?
 
@@ -1019,6 +1053,160 @@ final class InterviewRecorderService: ObservableObject {
         screenPermissionGranted = CGPreflightScreenCaptureAccess()
         micPermissionGranted = (AVCaptureDevice.authorizationStatus(for: .audio) == .authorized)
         speechPermissionGranted = (InterviewTranscriptService.authorizationStatus() == .authorized)
+        hasSenseVoiceReady = InterviewTranscriptService.hasLocalSenseVoiceEngine
+    }
+
+    func installOfflineASRModel() {
+        guard !isInstallingASRModel else { return }
+        if InterviewTranscriptService.hasLocalSenseVoiceEngine {
+            hasSenseVoiceReady = true
+            statusBanner = "SenseVoiceSmall 离线大模型已就绪（录制期 0 内存驻留，停录后自动高精度分角色转写）"
+            return
+        }
+        isInstallingASRModel = true
+        statusBanner = "正在准备自动配置 SenseVoiceSmall + Silero VAD 离线语音大模型…"
+        let reportProgress: @Sendable (String) -> Void = { [weak self] msg in
+            Task { @MainActor in
+                self?.statusBanner = msg
+            }
+        }
+        Task { [weak self] in
+            do {
+                try await Task.detached(priority: .utility) {
+                    try InterviewTranscriptService.installLocalSenseVoiceEngine(onProgress: reportProgress)
+                }.value
+                guard let self else { return }
+                self.isInstallingASRModel = false
+                self.hasSenseVoiceReady = InterviewTranscriptService.hasLocalSenseVoiceEngine
+                self.statusBanner = "SenseVoiceSmall 离线大模型一键配置成功！后续录屏停录后将自动输出高精度双角色 .md"
+            } catch {
+                guard let self else { return }
+                self.isInstallingASRModel = false
+                self.statusBanner = error.localizedDescription
+            }
+        }
+    }
+
+    nonisolated static func resolveScreenshotOutputURL(
+        baseDir: URL = outputDirectoryURL,
+        customFolderName: String,
+        customRoundName: String = "",
+        activeSessionDir: URL? = nil,
+        activePrefix: String? = nil,
+        elapsedSeconds: Int? = nil,
+        mode: QuickScreenshotMode,
+        now: Date = Date()
+    ) -> (screenshotsDir: URL, fileURL: URL, folderLabel: String) {
+        let targetSessionDir: URL
+        let prefix: String
+        let folderLabel: String
+
+        if let activeSessionDir, let activePrefix, !activePrefix.isEmpty {
+            targetSessionDir = activeSessionDir
+            prefix = activePrefix
+            folderLabel = activeSessionDir.lastPathComponent
+        } else {
+            let resolved = resolveFormalSessionDirectory(
+                baseDir: baseDir,
+                customFolderName: customFolderName,
+                customRoundName: customRoundName,
+                now: now
+            )
+            targetSessionDir = resolved.folderURL
+            prefix = resolved.filePrefix
+            folderLabel = resolved.folderLabel
+        }
+
+        let screenshotsDir = targetSessionDir.appendingPathComponent("截图", isDirectory: true)
+        let df = DateFormatter()
+        df.dateFormat = "yyyy-MM-dd_HH-mm-ss"
+        let stamp = df.string(from: now)
+
+        let elapsedPart: String
+        if let elapsed = elapsedSeconds, elapsed >= 0 {
+            let m = elapsed / 60
+            let s = elapsed % 60
+            elapsedPart = String(format: "_%02dm%02ds", m, s)
+        } else {
+            elapsedPart = ""
+        }
+
+        let fileName = "\(prefix)\(elapsedPart)_\(mode.fileTag)_\(stamp).png"
+        return (screenshotsDir, screenshotsDir.appendingPathComponent(fileName), folderLabel)
+    }
+
+    func openScreenshotsFolder() {
+        let resolved = Self.resolveScreenshotOutputURL(
+            customFolderName: sessionFolderName,
+            customRoundName: customRoundName,
+            activeSessionDir: isRecording && !activeRecordingIsTest ? activeSessionDir : nil,
+            activePrefix: isRecording && !activeRecordingIsTest ? activeSessionPrefix : nil,
+            mode: .silentFullScreen
+        )
+        try? FileManager.default.createDirectory(at: resolved.screenshotsDir, withIntermediateDirectories: true)
+        NSWorkspace.shared.open(resolved.screenshotsDir)
+    }
+
+    func captureQuickScreenshot(mode: QuickScreenshotMode, dismissPopoverFirst: Bool) {
+        let currentElapsed: Int? = isRecording ? elapsedSeconds : nil
+        let currentSessionDir: URL? = (isRecording && !activeRecordingIsTest) ? activeSessionDir : nil
+        let currentPrefix: String? = (isRecording && !activeRecordingIsTest) ? activeSessionPrefix : nil
+        let resolved = Self.resolveScreenshotOutputURL(
+            customFolderName: sessionFolderName,
+            customRoundName: customRoundName,
+            activeSessionDir: currentSessionDir,
+            activePrefix: currentPrefix,
+            elapsedSeconds: currentElapsed,
+            mode: mode
+        )
+
+        if dismissPopoverFirst {
+            for window in NSApp.windows where window.isVisible {
+                window.orderOut(nil)
+            }
+            NSApp.deactivate()
+        }
+
+        Task { [weak self] in
+            if dismissPopoverFirst {
+                try? await Task.sleep(nanoseconds: 180_000_000)
+            }
+            let fileURL = resolved.fileURL
+            let shotsDir = resolved.screenshotsDir
+            let flags = mode.screencaptureFlags
+            let captured = await Task.detached(priority: .userInitiated) { () -> Bool in
+                try? FileManager.default.createDirectory(at: shotsDir, withIntermediateDirectories: true)
+                let proc = Process()
+                proc.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+                proc.arguments = flags + [fileURL.path]
+                do {
+                    try proc.run()
+                    proc.waitUntilExit()
+                    return proc.terminationStatus == 0 && FileManager.default.fileExists(atPath: fileURL.path)
+                } catch {
+                    return false
+                }
+            }.value
+
+            guard let self, captured else { return }
+
+            if let image = NSImage(contentsOf: fileURL) {
+                let pb = NSPasteboard.general
+                pb.clearContents()
+                pb.writeObjects([image])
+            }
+            self.latestScreenshotURL = fileURL
+            if self.isRecording && !self.activeRecordingIsTest {
+                self.activeSessionScreenshots.append(
+                    CapturedInterviewSnapshot(
+                        elapsedSeconds: currentElapsed,
+                        modeLabel: mode.markdownLabel,
+                        fileURL: fileURL
+                    )
+                )
+            }
+            self.statusBanner = "已\(mode.markdownLabel)并复制剪贴板：\(resolved.folderLabel)/截图/\(fileURL.lastPathComponent)"
+        }
     }
 
     func requestPermissionsInteractively() {
@@ -1260,6 +1448,9 @@ final class InterviewRecorderService: ObservableObject {
             self.recordingStartedAt = now
             self.activeAutoStopMinutes = autoStopMinutes
             self.activeRecordingIsTest = isTestRecording
+            self.activeSessionDir = sessionDir
+            self.activeSessionPrefix = prefix
+            self.activeSessionScreenshots = []
             self.elapsedSeconds = 0
             self.liveFileSizeBytes = 0
             self.isRecording = true
@@ -1278,12 +1469,16 @@ final class InterviewRecorderService: ObservableObject {
         let videoURL = engine.videoURL
         let rolesURL = engine.rolesAudioURL
         let wasTest = activeRecordingIsTest
+        let sessionShots = activeSessionScreenshots
         self.activeEngine = nil
         self.isRecording = false
         self.systemAudioLevel = 0
         self.micAudioLevel = 0
         self.activeAutoStopMinutes = 0
         self.activeRecordingIsTest = false
+        self.activeSessionDir = nil
+        self.activeSessionPrefix = nil
+        self.activeSessionScreenshots = []
         self.recordingStartedAt = nil
         self.updateSleepAssertion()
 
@@ -1302,13 +1497,23 @@ final class InterviewRecorderService: ObservableObject {
 
         if autoTranscribeOnStop && FileManager.default.fileExists(atPath: rolesURL.path) {
             let mdURL = videoURL.deletingPathExtension().appendingPathExtension("md")
-            runTranscriptionTask(rolesAudioURL: rolesURL, videoURL: videoURL, markdownURL: mdURL)
+            runTranscriptionTask(rolesAudioURL: rolesURL, videoURL: videoURL, markdownURL: mdURL, snapshots: sessionShots)
         }
     }
 
-    private func runTranscriptionTask(rolesAudioURL: URL, videoURL: URL, markdownURL: URL) {
+    private func runTranscriptionTask(
+        rolesAudioURL: URL,
+        videoURL: URL,
+        markdownURL: URL,
+        snapshots: [CapturedInterviewSnapshot] = []
+    ) {
         isTranscribing = true
         let service = transcriptService
+        let reportProgress: @Sendable (String) -> Void = { [weak self] msg in
+            Task { @MainActor in
+                self?.statusBanner = msg
+            }
+        }
         Task { [weak self] in
             do {
                 let outURL = try await Task.detached(priority: .utility) {
@@ -1316,11 +1521,8 @@ final class InterviewRecorderService: ObservableObject {
                         rolesAudioURL: rolesAudioURL,
                         videoURL: videoURL,
                         outputMarkdownURL: markdownURL,
-                        onProgress: { msg in
-                            Task { @MainActor [weak self] in
-                                self?.statusBanner = msg
-                            }
-                        }
+                        snapshots: snapshots,
+                        onProgress: reportProgress
                     )
                 }.value
                 guard let self else { return }

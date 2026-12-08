@@ -31,7 +31,7 @@ struct SettingsView: View {
                 Text("常规与快捷键")
                     .font(.subheadline.bold())
 
-                HStack(spacing: 16) {
+                HStack(spacing: 14) {
                     Toggle(
                         "开机自启动",
                         isOn: Binding(
@@ -41,14 +41,17 @@ struct SettingsView: View {
                     )
                     .font(.caption)
 
-                    Toggle("启用全局快捷键", isOn: $viewModel.globalHotkeyEnabled)
+                    Toggle("清理热键", isOn: $viewModel.globalHotkeyEnabled)
+                        .font(.caption)
+
+                    Toggle("快捷截图热键", isOn: $viewModel.screenshotHotkeysEnabled)
                         .font(.caption)
 
                     Spacer()
                 }
 
                 if viewModel.globalHotkeyEnabled {
-                    Picker("清理快捷键", selection: $viewModel.hotkeyCombo) {
+                    Picker("一键清理快捷键", selection: $viewModel.hotkeyCombo) {
                         ForEach(HotkeyCombo.presets, id: \.combo) { item in
                             Text(item.label).tag(item.combo)
                         }
@@ -56,6 +59,28 @@ struct SettingsView: View {
                     .pickerStyle(.menu)
                     .controlSize(.small)
                     .font(.caption)
+                }
+
+                if viewModel.screenshotHotkeysEnabled {
+                    HStack(spacing: 10) {
+                        Picker("框选截图", selection: $viewModel.areaScreenshotHotkey) {
+                            ForEach(HotkeyCombo.areaScreenshotPresets, id: \.combo) { item in
+                                Text(item.label).tag(item.combo)
+                            }
+                        }
+                        .pickerStyle(.menu)
+                        .controlSize(.small)
+                        .font(.caption)
+
+                        Picker("静默快拍", selection: $viewModel.fullScreenshotHotkey) {
+                            ForEach(HotkeyCombo.fullScreenshotPresets, id: \.combo) { item in
+                                Text(item.label).tag(item.combo)
+                            }
+                        }
+                        .pickerStyle(.menu)
+                        .controlSize(.small)
+                        .font(.caption)
+                    }
                 }
             }
 
@@ -193,7 +218,7 @@ struct SettingsView: View {
             Spacer(minLength: 0)
 
             HStack {
-                Text("CleanQuit 2.0 · MIT Open Source")
+                Text("CleanQuit 2.4 · MIT Open Source")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                 Spacer()

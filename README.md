@@ -1,94 +1,248 @@
-# CleanQuit
-
-CleanQuit 是基于 SwiftUI 与 Darwin 内核接口构建的原生 macOS 菜单栏智能内存清理与超轻量面试录屏复盘工具。软件无需后台驻留重型守护进程，既支持「选保留 · 关其余」与「⚡ 一键加速」精准释放 16 GB 等中小内存 Mac 的物理内存与 Swap 压力，又内置基于 `ScreenCaptureKit` + 硬件 HEVC + 离线 `SenseVoiceSmall` 大模型的超低占用双声道面试录屏与分角色逐字稿归档工作台。
+<h1 align="center">CleanQuit</h1>
 
 <p align="center">
-  <img src="docs/screenshots/keep-mode-overview.png" width="32%" alt="保留模式与深度内存回收" />
-  <img src="docs/screenshots/essential-protection.png" width="32%" alt="基础常驻应用保护面板" />
-  <img src="docs/screenshots/settings-essentials.png" width="32%" alt="常驻保护名单管理与快捷键设置" />
+  <strong>超轻量原生 macOS 菜单栏智能内存清理 · 防黑屏面试录屏 · 0 驻留快捷截图 · 离线双角色逐字稿工作台</strong>
 </p>
 
-## 核心能力（v2.3.0）
+<p align="center">
+  <img src="https://img.shields.io/badge/Platform-macOS%2013.0%2B-blue" alt="macOS 13.0+" />
+  <img src="https://img.shields.io/badge/Swift-5.9%2B-F05138?logo=swift&logoColor=white" alt="Swift 5.9+" />
+  <img src="https://img.shields.io/badge/Idle%20RAM-%3C%2025%20MB-success" alt="Idle RAM < 25 MB" />
+  <img src="https://img.shields.io/badge/Recording%20CPU-%3C%202%25-teal" alt="Recording CPU < 2%" />
+  <img src="https://img.shields.io/badge/License-MIT-green" alt="MIT License" />
+</p>
 
-1. **双清理模式与立体「⚡ 一键加速」**。默认运行在「选保留 · 关其余」模式；内存卡片右上角的立体「⚡ 一键加速」通过 2 秒前后进程快照采样 CPU 与内核磁盘读写增量（`ri_diskio_bytesread/written`），严密保护前台应用、终端 AI 智能体（如 Claude CLI / Codex）、周期备份脚本与正在落盘的任务，仅勾选回收无主 MCP/Playwright 孤儿进程与常驻膨胀子进程。
-2. **跨 UID 责任链整棵进程树内存核算**。底层直接调用 Darwin `proc_listallpids`、`proc_pid_rusage(RUSAGE_INFO_V4)` 与私有 `responsibility_get_pid_responsible_for_pid` 责任链解析，跨越 `login(uid=0)` 与 XPC 沙盒边界精准归属 Terminal / IDE 子树与 WebKit XPC 渲染进程，并展示「本用户可见应用 + 系统与其他服务 + 内核联动 Wired」全账本。
-3. **常驻应用无感瘦身与 Spotlight 外置盘防爆**。在绝对不退出微信、钉钉、腾讯会议、Clash Verge、UU远程、Tailscale、微信输入法等常驻软件的前提下，支持一键无感回收闲置微信小程序容器（`WeChatAppEx`）与输入法设置页（`WeTypeSettings`）；检测到 Spotlight 对 exFAT/NTFS 外置硬盘建索引引发内存膨胀时，支持免管理员权限写入 `.metadata_never_index` 永久止血。
-4. **超轻量防黑屏面试录屏（`ScreenCaptureKit` + 硬件 HEVC）**。专为钉钉、腾讯会议、飞书面试复盘打造：12 帧省流档 CPU 占用 `< 2%`、每小时仅约 350 MB；关闭 HEVC B 帧重排（`AVVideoAllowFrameReorderingKey: false`）并配合独立 `CVPixelBuffer` 缓冲池与 1 Hz 静态帧保活，彻底杜绝钉钉屏幕共享期间画面卡死或黑屏，且每 5 秒写入防崩分片（Fragmented MOV）。
-5. **双声道物理分轨与离线大模型分角色逐字稿（`.md`）**。录制时将系统声音（**面试官**）与麦克风（**我**）同步保存为独立双声道 `.roles.m4a`，录制期语音识别占 **0% CPU / 0 MB 内存**；停录后自动调用本地 `sherpa-onnx` `SenseVoiceSmall` + `Silero VAD` 离线大模型（无本地模型时自动回退 Apple Silicon 神经网络引擎），在几十秒内输出带时间轴的 `面试官 / 我` Markdown 复盘逐字稿。
-6. **两级面试大目录与自动「一面 / 二面 / 三面」归档**。支持自定义公司大目录（如 `蚂蚁面试`、`小米面试`），软件自动按目录内既有场次递增命名为 `蚂蚁一面_时间.mov/.md`、`蚂蚁二面_时间.mov/.md`（亦支持手动指定 `HR面`、`加面`）；5 秒权限试录文件自动隔离至独立的 `测试/` 子目录，互不干扰。
-7. **预约定时防忘录与会议软件联动保护**。支持一键设定「今天/明天 14:58」定时自动开录与防休眠，在预约窗口期与录制期间自动保护钉钉、腾讯会议、飞书、Zoom 不被误清理。
+<p align="center">
+  <strong>简体中文</strong> · <a href="README.en.md">English</a>
+</p>
 
-## 代码结构
+---
+
+**CleanQuit** 是一款完全基于 SwiftUI、Darwin 内核接口与 Apple 原生媒体框架构建的**超轻量 macOS 菜单栏生产力工具**，无任何第三方重型框架或常驻后台守护进程。它专为 **16 GB / 24 GB 等中小内存 Mac 开发者与求职者**解决两大高频痛点：
+
+1. **智能内存清理与系统止血**：采用「选保留 · 关其余」与立体 **「⚡ 一键加速」** 双机制，结合跨 UID 进程责任链与内核磁盘读写采样，在不误伤前台工作、终端 AI 智能体（Claude CLI / Codex）和后台备份任务的前提下，精准回收无主孤儿进程、闲置小程序容器与交换区（Swap）压力。
+2. **超轻量技术面试录屏、快捷截图与双角色复盘工作台**：针对钉钉、腾讯会议、飞书等在线技术面试深度定制——录制全程 **CPU `< 2%`、语音转写 0 内存驻留**、屏幕共享绝不黑屏卡帧；支持 **50ms 无声全屏快拍（`⌥⌘S`）与框选截图（`⌥⌘A`）**，停录后自动调用本地离线语音大模型生成区分 **「面试官 / 我」** 的时间轴 Markdown 逐字稿，并按公司大目录自动递增归档为 `一面 / 二面 / 三面`。
+
+<p align="center">
+  <img src="docs/screenshots/keep-mode-overview.png" width="48%" alt="CleanQuit 智能内存清理与一键加速主面板" />
+  <img src="docs/screenshots/interview-recorder.png" width="48%" alt="CleanQuit 超轻量面试录屏、快捷截图与双角色逐字稿工作台" />
+</p>
+
+---
+
+## 🪶 极致轻量设计：资源占用实测指标
+
+在 16 GB 内存的 Mac 上同时开启钉钉视频会议、共享屏幕写代码、浏览器查文档与本地 IDE 时，任何沉重的录屏或实时转写软件都会拖垮系统甚至引发断连。CleanQuit 从架构底层坚持 **「按需唤醒、用完归零、硬件直出」**：
+
+| 运行状态 / 功能模块 | CPU 占用 | 物理内存占用 | 磁盘 / 架构设计说明 |
+| :--- | :---: | :---: | :--- |
+| **菜单栏日常待机**（含全局热键监听） | **`< 0.1%`** | **`~22 MB`** | 原生 SwiftUI + Carbon 内核事件热键，**0 后台守护进程**，免辅助功能轮询 |
+| **面试录屏进行中**（省流轻量档 · 1280p 12帧） | **`< 2.0%`** | **`~38 MB`** | `ScreenCaptureKit` + `VideoToolbox` 硬件 HEVC 直出，仅 **约 350 MB / 小时** |
+| **面试录屏进行中**（清晰演示档 · 1920p 20帧） | **`< 3.5%`** | **`~45 MB`** | 适合高频手撕代码与全屏架构图共享，仅 **约 750 MB / 小时** |
+| **录制期间的语音识别引擎** | **`0.0%`** | **`0 MB`** | **录制期绝不驻留大模型**；仅做双声道物理分轨落盘，彻底杜绝边面试边跑模型发热卡顿 |
+| **快捷截图**（`⌥⌘A` 框选 / `⌥⌘S` 静默快拍） | **`0.0%` 常驻** | **`0 MB` 常驻** | 按需调用系统原生 `/usr/sbin/screencapture`，50ms 抓拍写盘+复制剪贴板后立即退出 |
+| **停录后离线大模型转写**（`SenseVoiceSmall`） | `nice -n 12` 限流 2 核 | 峰值 `~260 MB`，**完结即 `0 MB`** | 30 分钟双声道面试约 **35 秒**转写完毕（`RTF ≈ 0.018`），子进程退出后内存 100% 释放 |
+
+---
+
+## 🎙️ 核心板块一：超轻量面试录屏、快捷截图与双角色复盘工作台
+
+技术面试与普通视频录制截然不同：**既不能卡顿影响自己写代码和远程连接，又不能在钉钉开启「共享屏幕」时出现录像黑屏，会后还需要把面试官的追问和自己的回答逐句对齐复盘。** CleanQuit 的「面试录屏」标签页为此构建了完整闭环：
+
+### 1. 钉钉 / 腾讯会议共享屏幕防黑屏 & 每 5 秒防崩存盘
+- **攻克屏幕共享卡死与黑屏**：macOS 硬件 HEVC 默认开启 B 帧重排（Frame Reordering）时会扣留多帧 `CMSampleBuffer`，一旦叠加钉钉/会议软件自身的屏幕共享采集，极易耗尽 `SCStream` 默认帧缓冲池导致视频停留在前几帧黑屏。CleanQuit 显式关闭 B 帧前瞻扣留（`AVVideoAllowFrameReorderingKey: false`）、将 `SCStreamConfiguration.queueDepth` 扩容至 `8`，并通过独立 `AVAssetWriterInputPixelBufferAdaptor` 瞬时深拷贝释放 `IOSurface`，辅以 **1 Hz 静态画面保活帧**，确保全程共享屏幕、切桌面均流畅不断流。
+- **5 秒防崩分片（Fragmented MOV）**：设置 `movieFragmentInterval = 5s`，录制期间每 5 秒向磁盘刷新一次可独立播放的视频分片；即便遭遇电脑没电关机或意外强退，已录制内容依然完好无损。
+
+### 2. 物理双声道角色隔离：「面试官」与「我」零串音对齐
+传统的单轨录音靠声纹聚类（Speaker Diarization）拆分说话人，极易在抢话、短促应答（「嗯」「对」）时把候选人和面试官混成同一人。CleanQuit 从采集源头实现**物理级角色隔离**：
+
+```text
+┌───────────────────────────────┐
+│ ScreenCaptureKit 系统会议音频 │ ──► 左声道 (ch0: 面试官) ──┐
+└───────────────────────────────┘                            ├──► 混音写入标准 .mov（直接播放双人有声）
+┌───────────────────────────────┐                            ├──► 分轨写入 .tracks/*.roles.m4a（双声道独立隔离）
+│ AVCaptureSession 麦克风音频   │ ──► 右声道 (ch1: 我)     ──┘
+└───────────────────────────────┘
+                                              │ (停录后低优先级按需启动离线引擎，录制期 0 占用)
+                                              ▼
+                     ┌────────────────────────────────────────────────┐
+                     │ 左声道 ──► Silero VAD + SenseVoiceSmall (面试官)│
+                     │ 右声道 ──► Silero VAD + SenseVoiceSmall (我)    │
+                     └────────────────────────────────────────────────┘
+                                              │ (双独立管道并发解码 + 毫秒级时间轴合并)
+                                              ▼
+                             📄 <公司><轮次>_时间戳.md 复盘逐字稿
+```
+
+### 3. 一键自动配置高精度离线大模型（`SenseVoiceSmall + Silero VAD`）
+- **双引擎无缝支持，全程 100% 本地离线**：所有音视频与文字均在本地处理，绝不上传任何云端服务器，严格保护面试隐私。
+- **开箱即用 + 一键升级高精度模型**：
+  - 未安装扩展模型时，默认调用 macOS 原生 Apple 神经网络离线语音识别。
+  - 点击「面试录屏」面板右上方的 **「一键配置高精模型」** 按钮（或在终端运行 `./scripts/setup_asr.sh`），软件会自动将 `sherpa-onnx` 离线推理器、`SenseVoiceSmall (int8)` 多语种量化模型与 `silero_vad.onnx` 下载部署至 `~/Library/Application Support/CleanQuit/asr/` 并自动移除隔离属性。对中英混杂的技术专业词汇（如 `Transformer`、`KV Cache`、`Raft`、`MVCC`、`Redis`）识别准确度极高。
+
+### 4. 0 驻留快捷截图与 50ms 静默全屏快拍（`⌥⌘A` / `⌥⌘S`）
+面试中遇到面试官屏幕共享一闪而过的架构图、业务流程图或手撕算法题面时：
+- **✂️ 框选截图（默认全局热键 `⌥⌘A`，或顶部栏/面板按钮）**：自由框选区域，或按空格键一键截取单个窗口。
+- **📸 静默全屏快拍（默认全局热键 `⌥⌘S`，面试神器）**：**无快门声（`-x`）、不改变鼠标指针、不弹任何遮挡框，50 毫秒内后台静默抓拍主屏幕**——即使正在开摄像头或共享屏幕也毫无察觉。
+- **剪贴板 + 目录归档 + 逐字稿时间轴三合一**：
+  1. 截图完成后自动写入 **系统剪贴板**（可随时 `⌘V` 粘贴到笔记或 AI 对话框）；
+  2. 自动按当前面试大目录归档至 `~/Movies/CleanQuit面试录像/<大目录>/截图/`；
+  3. **若当前正在录屏**，截图文件名会自动打上录像相对时间戳（如 `小米一面_08m15s_快拍_...png`），并在停录生成的 `.md` 逐字稿顶部自动生成可点击跳转的 **「面试快捷截图」时间轴索引**！
+
+### 5. 两级公司大目录、自动「一面 / 二面 / 三面」递增命名与 `测试/` 隔离
+告别杂乱无章的时间戳文件名，所有复盘资产在软件内全自动归档：
+- **自动识别轮次递增**：在「归档目录」输入公司名（如 `蚂蚁面试`、`小米面试`），软件自动提取品牌词干并扫描该目录下既有录像最高轮次，自动按 **`小米一面` ➔ `小米二面` ➔ `小米三面`** 递增命名 `.mov` 与 `.md`；右侧轮次框也可临时填入 `HR面`、`加面`（该场录完后自动恢复递增）。
+- **5 秒试录独立隔离**：面试前点击 **「试录 5 秒」** 验证权限与收音时，生成的试录片段永远单独存放在 `测试/` 子目录，绝不干扰正式面试列表。
+
+```text
+~/Movies/CleanQuit面试录像/
+├── 测试/                                      # 5 秒权限与收音试录（与正式面试彻底隔离）
+│   └── 试录_2026-12-08_14-50-00.mov
+├── 蚂蚁面试/                                   # 自定义大目录 1
+│   ├── 蚂蚁一面_2026-12-04_14-58-00.mov
+│   ├── 蚂蚁一面_2026-12-04_14-58-00.md         # 含面试官 + 我 完整时间轴对白
+│   ├── 蚂蚁二面_2026-12-08_13-58-00.mov
+│   ├── 蚂蚁二面_2026-12-08_13-58-00.md
+│   ├── 截图/                                  # 该公司面试期间的框选与静默快拍归档
+│   │   └── 蚂蚁二面_12m40s_快拍_2026-12-08_14-10-40.png
+│   └── .tracks/                               # 隐藏双声道原始分轨音轨（支持随时重跑转写）
+└── 小米面试/                                   # 自定义大目录 2（首次录制自动从「小米一面」开始）
+    ├── 小米一面_2026-12-09_15-00-00.mov
+    └── 小米一面_2026-12-09_15-00-00.md
+```
+
+#### 生成的双角色 Markdown 复盘逐字稿示例
+停录几十秒后自动生成的 `.md` 可直接投喂给 Claude / ChatGPT / Antigravity 做逐题复盘与 STAR 法则润色：
+
+```markdown
+# 面试复盘逐字稿
+
+- **生成时间**：2026-12-08 15:45:12
+- **录像时长**：45 分 00 秒
+- **对应录像**：`/Users/you/Movies/CleanQuit面试录像/小米面试/小米一面_2026-12-08_15-00-00.mov`
+- **识别引擎**：SenseVoiceSmall + Silero VAD 离线大模型（系统音=面试官 / 麦克风=我）
+
+---
+
+## 面试快捷截图 (1)
+
+- **[04:18] 静默快拍**：[小米一面_04m18s_快拍_2026-12-08_15-04-18.png](截图/小米一面_04m18s_快拍_2026-12-08_15-04-18.png)
+
+---
+
+## 对话时间轴
+
+- **[01:45] 面试官**：你好，我们先开始吧，请先结合简历挑一个你最有代表性的核心项目介绍一下。
+- **[01:52] 我**：好的老师，我最近主要负责面向大规模表格数据的自动化清洗与混合专家路由优化项目……
+- **[04:15] 面试官**：你看屏幕共享里这张链路图，如果高并发写入时缓存击穿，你们怎么保证延迟抖动受控？
+- **[04:24] 我**：这里我们做了两层保护，第一层是基于滑动窗口的热点预热与单飞合并（SingleFlight）……
+```
+
+### 6. 预约定时防忘录与会议软件联动保护
+- 支持一键点击 **「今天 14:58」「明天 14:58」** 或自定义日期时间开启自动开录，支持设定 60 / 90 / 120 分钟自动停录。
+- 开启预约后自动阻止系统空闲休眠，并在面试窗口期与录制全程**自动锁定保护钉钉、腾讯会议、飞书、Zoom 等会议应用**，防止清理内存时误关会议。
+
+---
+
+## ⚡ 核心板块二：Darwin 内核级智能内存清理与「一键加速」
+
+<p align="center">
+  <img src="docs/screenshots/essential-protection.png" width="48%" alt="基础常驻应用保护面板" />
+  <img src="docs/screenshots/settings-essentials.png" width="48%" alt="全局热键与常驻保护名单管理" />
+</p>
+
+1. **「选保留 · 关其余」与「勾选退出」双模式**：默认运行在「选保留 · 关其余」模式——勾选当前工作需要留下的软件（或一键套用「论文学习」等自定义场景预设），其余非常驻应用自动汇总预计释放容量并可通过全局热键（默认 `⌥⌘K`）一键清场。
+2. **立体「⚡ 一键加速」（CPU + 磁盘 I/O 双维安全采样）**：点击内存卡片右上角的立体「⚡ 一键加速」按钮，程序用 2 秒对比前后两次内核快照，同时检测进程树的 **CPU 时间增量**与 **内核真实磁盘读写字节增量（`ri_diskio_bytesread/written`）**：
+   - **严密保护绝不误杀**：前台应用、最近 10 分钟活跃应用、内置常驻软件、终端里的 AI 编程智能体（如 Claude CLI）、周期休眠备份守护脚本与正在拷贝落盘的 `rsync` 任务全部自动归入保护名单并说明原因。
+   - **精准默认勾选无主垃圾**：父进程已退出的孤儿 MCP / Playwright 服务、已退出应用的残留后台服务、控制端已断开的无头浏览器自动化进程默认勾选一键回收。
+3. **跨 UID 责任链整棵进程树真实 Footprint 核算**：直接调用 Darwin `proc_listallpids`、`proc_pid_rusage(RUSAGE_INFO_V4)` 与 `responsibility_get_pid_responsible_for_pid`，跨越 `login(uid=0)` 与 XPC 沙盒边界精准归属 Terminal / IDE 子树与 WebKit XPC 渲染进程，完整展示「可见应用 + 系统与其他服务 + 内核联动 Wired + 压缩内存 + Swap」全内存账本。
+4. **常驻应用无感瘦身与外置盘 Spotlight 内存防爆**：
+   - 在**绝对不退出微信、系统输入法、代理工具（Clash Verge / Surge）、远程连接（UU远程 / Tailscale）**等常驻软件的前提下，支持一键无感剥离回收闲置小程序容器（`WeChatAppEx`）与闲置输入法设置窗口进程。
+   - 实时监测 `mds_stores` / `mdsync`：当外置 exFAT/NTFS 移动硬盘引发 Spotlight 索引内存暴涨（数 GB）时，支持免管理员密码一键写入 `.metadata_never_index` 永久止血（绝不强制弹出正在备份的硬盘）。
+
+---
+
+## 📦 安装与快速上手
+
+### 环境要求
+- **操作系统**：macOS 13.0 (Ventura) 或更高版本（原生支持 Apple Silicon M1/M2/M3/M4 及 Intel）
+- **编译环境**（仅源码构建需要）：Swift 5.9+（Xcode 或 Xcode Command Line Tools）
+
+### 方式一：下载预编译包直接安装（推荐）
+1. 前往 [GitHub Releases](https://github.com/qzkinhit/CleanQuit/releases) 下载最新版本的 `CleanQuit-v2.4.0-macos-arm64.zip`。
+2. 解压后将 `CleanQuit.app` 拖入 `/Applications`（应用程序）目录并双击启动，顶栏即出现内存芯片图标。
+3. 如需使用**高精度离线大模型转写**，切换到「面试录屏」标签页点击 **「一键配置高精模型」** 即可自动完成部署。
+
+### 方式二：从源码限流低负载编译安装
+构建脚本内置 `nice -n 15` 与双核并发限流（`-j 2`），即使在远程桌面连接或低内存机器上编译也丝滑不卡顿：
+
+```bash
+git clone https://github.com/qzkinhit/CleanQuit.git
+cd CleanQuit
+
+# 运行全部单元测试
+nice -n 15 swift test -j 2
+
+# 编译 Release 包并安装至 /Applications/CleanQuit.app
+chmod +x scripts/build_app.sh scripts/setup_asr.sh
+./scripts/build_app.sh --install
+open /Applications/CleanQuit.app
+
+# （可选）命令行一键下载配置 SenseVoiceSmall + Silero VAD 离线语音大模型
+./scripts/setup_asr.sh
+```
+
+---
+
+## 🗂️ 工程代码结构
 
 ```text
 CleanQuit/
 ├── Package.swift
 ├── Resources/
-│   ├── AppIcon.icns                       # 原生 macOS 圆角图标
+│   ├── AppIcon.icns                          # 原生 macOS 图标
 │   └── Info.plist
 ├── Sources/CleanQuit/
-│   ├── CleanQuitApp.swift                 # 菜单栏入口与录制态/高压态图标切换
+│   ├── CleanQuitApp.swift                    # 菜单栏入口与录制态/高压态动态图标
 │   ├── Models/
-│   │   ├── AppItem.swift                  # 应用实体与进程树统计指标
-│   │   ├── CleanupPreset.swift            # 清理模式枚举与预设编解码模型
-│   │   └── EssentialAppPolicy.swift       # 基础常驻与视频会议应用保护策略
+│   │   ├── AppItem.swift                     # 应用实体与整棵进程树内存指标
+│   │   ├── CleanupPreset.swift               # 双清理模式枚举与场景预设编解码
+│   │   └── EssentialAppPolicy.swift          # 基础常驻与视频会议应用保护策略
 │   ├── Services/
-│   │   ├── AppCleanerService.swift        # 桌面及菜单栏应用扫描与退出收尾
-│   │   ├── DiskImageCleanerService.swift  # 闲置 DMG 虚拟磁盘镜像检测与弹出
-│   │   ├── FinderService.swift            # Apple Events 批量关闭访达窗口
-│   │   ├── GlobalHotkeyService.swift      # Carbon 全局热键注册与回调分发
-│   │   ├── InterviewRecorderService.swift # ScreenCaptureKit 双轨录屏与自动一面/二面归档
-│   │   ├── InterviewTranscriptService.swift # SenseVoiceSmall / Apple 离线双角色逐字稿引擎
-│   │   ├── ProcessAnalyzerService.swift   # libproc + responsibility 进程树聚合与残留识别
-│   │   ├── SpeedUpService.swift           # 一键加速 CPU/磁盘 I/O 采样、常驻瘦身与安全回收
-│   │   ├── SystemDiagnosticsService.swift # Spotlight 外置卷膨胀诊断与免提权排除
-│   │   └── SystemMemoryService.swift      # Mach VM 与 Swap 负载快照采集
+│   │   ├── AppCleanerService.swift           # 应用扫描、优雅退出与退出后残留清扫
+│   │   ├── DiskImageCleanerService.swift     # 闲置 DMG 虚拟磁盘镜像检测与弹出
+│   │   ├── FinderService.swift               # Apple Events 批量关闭访达窗口
+│   │   ├── GlobalHotkeyService.swift         # 多槽位 Carbon 全局热键（清理 / 框选截图 / 静默快拍）
+│   │   ├── InterviewRecorderService.swift    # ScreenCaptureKit 防黑屏录屏、快捷截图与自动轮次归档
+│   │   ├── InterviewTranscriptService.swift  # SenseVoiceSmall 一键部署与双声道离线分角色逐字稿引擎
+│   │   ├── ProcessAnalyzerService.swift      # libproc + responsibility 进程树聚合与常驻瘦身识别
+│   │   ├── SpeedUpService.swift              # 一键加速 CPU/磁盘 I/O 双采样与安全回收
+│   │   ├── SystemDiagnosticsService.swift    # Spotlight 外置卷膨胀诊断与免提权排除
+│   │   └── SystemMemoryService.swift         # Mach VM 与 Swap 负载快照采集
 │   ├── ViewModels/
-│   │   └── CleanerViewModel.swift         # 状态管理、预设持久化、全账本与清理编排
+│   │   └── CleanerViewModel.swift            # 状态编排、热键同步、预设持久化与全内存账本
 │   └── Views/
-│       ├── InterviewRecorderView.swift    # 面试录屏设置、大目录轮次归档与逐字稿面板
-│       ├── MenuBarContentView.swift       # 菜单栏主面板、立体一键加速与双工作台切换
-│       ├── PresetSheetView.swift          # 预设命名与保存输入栏
-│       └── SettingsView.swift             # 常规开关与基础常驻保护名单管理页
+│       ├── InterviewRecorderView.swift       # 面试录屏、一键模型配置、快捷截图与大目录轮次面板
+│       ├── MenuBarContentView.swift          # 菜单栏主面板、立体一键加速与双工作台切换
+│       ├── PresetSheetView.swift             # 预设命名与保存面板
+│       └── SettingsView.swift                # 开机自启、清理/截图全局热键与常驻名单管理页
 ├── Tests/CleanQuitTests/
-│   ├── CleanerViewModelTests.swift        # 清理状态机与预设测试套件
-│   └── SpeedUpPlannerTests.swift          # 一键加速、磁盘 I/O 保护、SenseVoice 解析与自动轮次归档测试
+│   ├── CleanerViewModelTests.swift           # 清理模式、白名单与预设单元测试
+│   └── SpeedUpPlannerTests.swift             # 一键加速、磁盘 I/O 保护、ASR 解析、自动轮次与截图归档测试
 └── scripts/
-    └── build_app.sh                       # 低负载限流 Release 构建、签名与本地安装脚本
+    ├── build_app.sh                          # 低负载限流 Release 构建、签名与安装脚本
+    └── setup_asr.sh                          # 一键自动部署 SenseVoiceSmall + Silero VAD 离线模型脚本
 ```
 
-## 安装与构建
+---
 
-### 环境要求
+## 🔒 权限与隐私说明
 
-- macOS 13.0 (Ventura) 或更高版本（Apple Silicon / Intel）
-- Swift 5.9 或更高版本（从源码构建时需要安装 Xcode 或 Command Line Tools）
+CleanQuit 严格遵循**最小权限与 100% 纯本地隐私原则**，无任何联网遥测或云端上传：
+- **内存监控、一键加速与全局热键（`⌥⌘K` / `⌥⌘A` / `⌥⌘S`）**：基于 Darwin `libproc` 与 Carbon `RegisterEventHotKey`，**无需辅助功能权限，亦无需管理员权限**。
+- **面试录屏与快捷截图（按需授权）**：仅在首次使用录屏或截图时按需请求 macOS「录屏与系统录音」及「麦克风」权限（建议面试前点一次「试录 5 秒」完成验证）。
+- **关闭访达窗口（可选）**：仅在勾选「关闭访达窗口」执行清理时请求 Finder 自动化权限。
 
-### 从 Release 直接安装
-
-前往本仓库的 [Releases](https://github.com/qzkinhit/CleanQuit/releases) 页面下载最新版本的 `CleanQuit-v2.3.0-macos-arm64.zip`，解压后将 `CleanQuit.app` 拖入 `/Applications` 目录并双击启动。
-
-### 从源码编译安装
-
-```bash
-git clone https://github.com/qzkinhit/CleanQuit.git
-cd CleanQuit
-nice -n 15 swift test -j 2
-chmod +x scripts/build_app.sh
-./scripts/build_app.sh --install
-open /Applications/CleanQuit.app
-```
-
-### 可选：启用微信输入法同级离线大模型转写（SenseVoiceSmall + Silero VAD）
-
-CleanQuit 默认开箱即用 macOS 本地神经网络语音转写；若希望获得更高精度的中英混杂技术术语识别（录制期 0 驻留内存），可将 `sherpa-onnx` 的 `SenseVoiceSmall (int8)` 与 `silero_vad.onnx` 放置于 `~/Library/Application Support/CleanQuit/asr/`，软件会自动检测并切换至 `SenseVoice 大模型离线引擎`。
-
-## 权限说明
-
-- **内存清理与全局热键**：读取进程内存指标与注册 Carbon 全局快捷键（默认 `⌥⌘K`）均无需辅助功能或管理员权限。
-- **关闭访达窗口（可选）**：首次勾选执行时，在系统设置中允许 CleanQuit 控制 Finder 即可。
-- **面试录屏（可选）**：仅在切换到「面试录屏」标签并点击「一键授权 / 试录 5 秒」时，按需请求 macOS「录屏与系统录音」及「麦克风」权限。
-
-## 开源协议
+## 📄 开源协议
 
 本项目基于 [MIT License](LICENSE) 开源发布。

@@ -8,7 +8,7 @@ enum MainWorkspaceTab: String, CaseIterable {
 struct MenuBarContentView: View {
     @ObservedObject var viewModel: CleanerViewModel
     let autoRefreshOnAppear: Bool
-    @State private var activeTab: MainWorkspaceTab = .cleaner
+    @State private var activeTab: MainWorkspaceTab
     @State private var showingSettings: Bool
     @State private var showingSavePreset = false
     @State private var showDeepCleanDetails: Bool
@@ -19,12 +19,14 @@ struct MenuBarContentView: View {
     init(
         viewModel: CleanerViewModel,
         autoRefreshOnAppear: Bool = true,
+        initialTab: MainWorkspaceTab = .cleaner,
         showingSettings: Bool = false,
         showDeepCleanDetails: Bool = false,
         showEssentialApps: Bool = false
     ) {
         self.viewModel = viewModel
         self.autoRefreshOnAppear = autoRefreshOnAppear
+        self._activeTab = State(initialValue: initialTab)
         self._showingSettings = State(initialValue: showingSettings)
         self._showDeepCleanDetails = State(initialValue: showDeepCleanDetails)
         self._showEssentialApps = State(initialValue: showEssentialApps)
@@ -141,6 +143,14 @@ struct MenuBarContentView: View {
             }
 
             Spacer()
+
+            Button {
+                viewModel.recorder.captureQuickScreenshot(mode: .interactiveArea, dismissPopoverFirst: true)
+            } label: {
+                Image(systemName: "camera.viewfinder")
+            }
+            .buttonStyle(.borderless)
+            .help("快捷框选截图：复制剪贴板并自动归档 (\(viewModel.recorder.areaHotkeyDisplay))")
 
             Button {
                 viewModel.refreshApps(forceDiagnostics: true)

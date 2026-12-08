@@ -11,12 +11,38 @@ struct HotkeyCombo: Codable, Equatable, Hashable {
         modifiers: UInt32(optionKey | cmdKey)
     )
 
+    /// Default: Option + Command + A (Interactive area/window screenshot)
+    static let defaultAreaScreenshot = HotkeyCombo(
+        keyCode: UInt32(kVK_ANSI_A),
+        modifiers: UInt32(optionKey | cmdKey)
+    )
+
+    /// Default: Option + Command + S (Silent instant full-screen snapshot)
+    static let defaultFullScreenshot = HotkeyCombo(
+        keyCode: UInt32(kVK_ANSI_S),
+        modifiers: UInt32(optionKey | cmdKey)
+    )
+
     static let presets: [(label: String, combo: HotkeyCombo)] = [
         ("⌥⌘K", HotkeyCombo(keyCode: UInt32(kVK_ANSI_K), modifiers: UInt32(optionKey | cmdKey))),
         ("⌥⌘Q", HotkeyCombo(keyCode: UInt32(kVK_ANSI_Q), modifiers: UInt32(optionKey | cmdKey))),
         ("⌃⌥⌘C", HotkeyCombo(keyCode: UInt32(kVK_ANSI_C), modifiers: UInt32(controlKey | optionKey | cmdKey))),
         ("⇧⌘K", HotkeyCombo(keyCode: UInt32(kVK_ANSI_K), modifiers: UInt32(shiftKey | cmdKey))),
         ("⌥⌘W", HotkeyCombo(keyCode: UInt32(kVK_ANSI_W), modifiers: UInt32(optionKey | cmdKey)))
+    ]
+
+    static let areaScreenshotPresets: [(label: String, combo: HotkeyCombo)] = [
+        ("⌥⌘A", HotkeyCombo(keyCode: UInt32(kVK_ANSI_A), modifiers: UInt32(optionKey | cmdKey))),
+        ("⇧⌘A", HotkeyCombo(keyCode: UInt32(kVK_ANSI_A), modifiers: UInt32(shiftKey | cmdKey))),
+        ("⌃⌥A", HotkeyCombo(keyCode: UInt32(kVK_ANSI_A), modifiers: UInt32(controlKey | optionKey))),
+        ("⌥⌘X", HotkeyCombo(keyCode: UInt32(kVK_ANSI_X), modifiers: UInt32(optionKey | cmdKey)))
+    ]
+
+    static let fullScreenshotPresets: [(label: String, combo: HotkeyCombo)] = [
+        ("⌥⌘S", HotkeyCombo(keyCode: UInt32(kVK_ANSI_S), modifiers: UInt32(optionKey | cmdKey))),
+        ("⇧⌘S", HotkeyCombo(keyCode: UInt32(kVK_ANSI_S), modifiers: UInt32(shiftKey | cmdKey))),
+        ("⌃⌥S", HotkeyCombo(keyCode: UInt32(kVK_ANSI_S), modifiers: UInt32(controlKey | optionKey))),
+        ("⌥⌘D", HotkeyCombo(keyCode: UInt32(kVK_ANSI_D), modifiers: UInt32(optionKey | cmdKey)))
     ]
 
     var displayString: String {
@@ -62,28 +88,84 @@ struct HotkeyCombo: Codable, Equatable, Hashable {
     }
 }
 
-/// Registers a system-wide Carbon hotkey without requiring Accessibility permissions.
+/// Registers system-wide Carbon hotkeys (0% idle CPU, 0 Accessibility permissions required).
 final class GlobalHotkeyService {
-    private var hotKeyRef: EventHotKeyRef?
-    private var eventHandlerRef: EventHandlerRef?
-    private var onTrigger: (() -> Void)?
-
-    private static let hotKeySignature: OSType = 0x434C5154 // 'CLQT'
-    private static let hotKeyID: UInt32 = 1
-
-    deinit {
-        unregister()
+    enum Slot: UInt32 {
+        case cleanup = 1
+        case areaScreenshot = 2
+        case fullScreenshot = 3
     }
 
-    func register(combo: HotkeyCombo, onTrigger: @escaping () -> Void) {
-        unregister()
-        self.onTrigger = onTrigger
+    private struct RegisteredSlot {
+        let ref: EventHotKeyRef
+        let handler: () -> Void
+    }
 
+    private var slots: [UInt32: RegisteredSlot] = [:]
+    private var eventHandlerRef: EventHandlerRef?
+
+    private static let hotKeySignature: OSType = 0x434C5154 // 'CLQT'
+
+    deinit {
+        unregisterAll()
+    }
+
+    /// Backwards-compatible single-slot registration for memory cleanup.
+    func register(combo: HotkeyCombo, onTrigger: @escaping () -> Void) {
+        register(slot: .cleanup, combo: combo, onTrigger: onTrigger)
+    }
+
+    func unregister() {
+        unregister(slot: .cleanup)
+    }
+
+    func register(slot: Slot, combo: HotkeyCombo, onTrigger: @escaping () -> Void) {
+        unregister(slot: slot)
+        ensureEventHandlerInstalled()
+        guard eventHandlerRef != nil else { return }
+
+        let hotKeyID = EventHotKeyID(signature: Self.hotKeySignature, id: slot.rawValue)
+        var ref: EventHotKeyRef?
+        let status = RegisterEventHotKey(
+            combo.keyCode,
+            combo.modifiers,
+            hotKeyID,
+            GetApplicationEventTarget(),
+            0,
+            &ref
+        )
+        if status == noErr, let ref {
+            slots[slot.rawValue] = RegisteredSlot(ref: ref, handler: onTrigger)
+        }
+    }
+
+    func unregister(slot: Slot) {
+        if let existing = slots.removeValue(forKey: slot.rawValue) {
+            UnregisterEventHotKey(existing.ref)
+        }
+        if slots.isEmpty, let eventHandlerRef {
+            RemoveEventHandler(eventHandlerRef)
+            self.eventHandlerRef = nil
+        }
+    }
+
+    func unregisterAll() {
+        for (_, entry) in slots {
+            UnregisterEventHotKey(entry.ref)
+        }
+        slots.removeAll()
+        if let eventHandlerRef {
+            RemoveEventHandler(eventHandlerRef)
+            self.eventHandlerRef = nil
+        }
+    }
+
+    private func ensureEventHandlerInstalled() {
+        guard eventHandlerRef == nil else { return }
         var eventType = EventTypeSpec(
             eventClass: OSType(kEventClassKeyboard),
             eventKind: UInt32(kEventHotKeyPressed)
         )
-
         let selfPtr = Unmanaged.passUnretained(self).toOpaque()
         let installStatus = InstallEventHandler(
             GetApplicationEventTarget(),
@@ -99,12 +181,13 @@ final class GlobalHotkeyService {
                     nil,
                     &hotKeyID
                 )
-                guard status == noErr, hotKeyID.id == GlobalHotkeyService.hotKeyID else {
+                guard status == noErr, hotKeyID.signature == GlobalHotkeyService.hotKeySignature else {
                     return noErr
                 }
                 let service = Unmanaged<GlobalHotkeyService>.fromOpaque(userData).takeUnretainedValue()
+                let matchedID = hotKeyID.id
                 DispatchQueue.main.async {
-                    service.onTrigger?()
+                    service.slots[matchedID]?.handler()
                 }
                 return noErr
             },
@@ -113,29 +196,8 @@ final class GlobalHotkeyService {
             selfPtr,
             &eventHandlerRef
         )
-
-        guard installStatus == noErr else { return }
-
-        let hotKeyID = EventHotKeyID(signature: Self.hotKeySignature, id: Self.hotKeyID)
-        RegisterEventHotKey(
-            combo.keyCode,
-            combo.modifiers,
-            hotKeyID,
-            GetApplicationEventTarget(),
-            0,
-            &hotKeyRef
-        )
-    }
-
-    func unregister() {
-        if let hotKeyRef {
-            UnregisterEventHotKey(hotKeyRef)
-            self.hotKeyRef = nil
+        if installStatus != noErr {
+            eventHandlerRef = nil
         }
-        if let eventHandlerRef {
-            RemoveEventHandler(eventHandlerRef)
-            self.eventHandlerRef = nil
-        }
-        onTrigger = nil
     }
 }

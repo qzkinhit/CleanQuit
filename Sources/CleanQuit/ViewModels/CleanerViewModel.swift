@@ -87,6 +87,24 @@ final class CleanerViewModel: ObservableObject {
             syncHotkeyRegistration()
         }
     }
+    @Published var screenshotHotkeysEnabled: Bool {
+        didSet {
+            defaults.set(screenshotHotkeysEnabled, forKey: Keys.screenshotHotkeysEnabled)
+            syncHotkeyRegistration()
+        }
+    }
+    @Published var areaScreenshotHotkey: HotkeyCombo {
+        didSet {
+            persistAreaScreenshotHotkey()
+            syncHotkeyRegistration()
+        }
+    }
+    @Published var fullScreenshotHotkey: HotkeyCombo {
+        didSet {
+            persistFullScreenshotHotkey()
+            syncHotkeyRegistration()
+        }
+    }
 
     @Published var searchText: String = ""
     @Published var statusMessage: String?
@@ -134,6 +152,9 @@ final class CleanerViewModel: ObservableObject {
         static let ejectIdleDiskImages = "cleanquit.ejectIdleDiskImages"
         static let globalHotkeyEnabled = "cleanquit.globalHotkeyEnabled"
         static let hotkeyCombo = "cleanquit.hotkeyCombo"
+        static let screenshotHotkeysEnabled = "cleanquit.screenshotHotkeysEnabled"
+        static let areaScreenshotHotkey = "cleanquit.areaScreenshotHotkey"
+        static let fullScreenshotHotkey = "cleanquit.fullScreenshotHotkey"
     }
 
     init(
@@ -201,6 +222,26 @@ final class CleanerViewModel: ObservableObject {
             self.hotkeyCombo = decoded
         } else {
             self.hotkeyCombo = .defaultCleanup
+        }
+
+        if defaults.object(forKey: Keys.screenshotHotkeysEnabled) == nil {
+            self.screenshotHotkeysEnabled = true
+        } else {
+            self.screenshotHotkeysEnabled = defaults.bool(forKey: Keys.screenshotHotkeysEnabled)
+        }
+
+        if let data = defaults.data(forKey: Keys.areaScreenshotHotkey),
+           let decoded = try? JSONDecoder().decode(HotkeyCombo.self, from: data) {
+            self.areaScreenshotHotkey = decoded
+        } else {
+            self.areaScreenshotHotkey = .defaultAreaScreenshot
+        }
+
+        if let data = defaults.data(forKey: Keys.fullScreenshotHotkey),
+           let decoded = try? JSONDecoder().decode(HotkeyCombo.self, from: data) {
+            self.fullScreenshotHotkey = decoded
+        } else {
+            self.fullScreenshotHotkey = .defaultFullScreenshot
         }
 
         if let savedWhitelist = defaults.stringArray(forKey: Keys.whitelist) {
@@ -989,13 +1030,32 @@ final class CleanerViewModel: ObservableObject {
 
     private func syncHotkeyRegistration() {
         if globalHotkeyEnabled {
-            hotkeyService.register(combo: hotkeyCombo) { [weak self] in
+            hotkeyService.register(slot: .cleanup, combo: hotkeyCombo) { [weak self] in
                 Task { @MainActor in
                     self?.runCleanup()
                 }
             }
         } else {
-            hotkeyService.unregister()
+            hotkeyService.unregister(slot: .cleanup)
+        }
+
+        recorder.areaHotkeyDisplay = screenshotHotkeysEnabled ? areaScreenshotHotkey.displayString : ""
+        recorder.fullHotkeyDisplay = screenshotHotkeysEnabled ? fullScreenshotHotkey.displayString : ""
+
+        if screenshotHotkeysEnabled {
+            hotkeyService.register(slot: .areaScreenshot, combo: areaScreenshotHotkey) { [weak self] in
+                Task { @MainActor in
+                    self?.recorder.captureQuickScreenshot(mode: .interactiveArea, dismissPopoverFirst: false)
+                }
+            }
+            hotkeyService.register(slot: .fullScreenshot, combo: fullScreenshotHotkey) { [weak self] in
+                Task { @MainActor in
+                    self?.recorder.captureQuickScreenshot(mode: .silentFullScreen, dismissPopoverFirst: false)
+                }
+            }
+        } else {
+            hotkeyService.unregister(slot: .areaScreenshot)
+            hotkeyService.unregister(slot: .fullScreenshot)
         }
     }
 
@@ -1020,6 +1080,18 @@ final class CleanerViewModel: ObservableObject {
     private func persistHotkeyCombo() {
         if let data = try? JSONEncoder().encode(hotkeyCombo) {
             defaults.set(data, forKey: Keys.hotkeyCombo)
+        }
+    }
+
+    private func persistAreaScreenshotHotkey() {
+        if let data = try? JSONEncoder().encode(areaScreenshotHotkey) {
+            defaults.set(data, forKey: Keys.areaScreenshotHotkey)
+        }
+    }
+
+    private func persistFullScreenshotHotkey() {
+        if let data = try? JSONEncoder().encode(fullScreenshotHotkey) {
+            defaults.set(data, forKey: Keys.fullScreenshotHotkey)
         }
     }
 }

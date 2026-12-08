@@ -401,3 +401,239 @@ private func snapshots(_ nodes: [ProcessNode], busy: Set<pid_t> = []) -> ([pid_t
     #expect(formalItems.first?.displayName == "小米二面_2026-12-10_15-00-00")
     #expect(formalItems.first?.folderName == "小米面试")
 }
+
+@Test func quickScreenshotArchivingHotkeysAndMarkdownSnapshots() {
+    #expect(HotkeyCombo.defaultCleanup.displayString == "⌥⌘K")
+    #expect(HotkeyCombo.defaultAreaScreenshot.displayString == "⌥⌘A")
+    #expect(HotkeyCombo.defaultFullScreenshot.displayString == "⌥⌘S")
+
+    let tempRoot = FileManager.default.temporaryDirectory.appendingPathComponent("CQShot_\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: tempRoot) }
+
+    // 1. Standalone quick screenshot -> archives under <大目录>/截图/<自动轮次>_框选_<timestamp>.png
+    let standalone = InterviewRecorderService.resolveScreenshotOutputURL(
+        baseDir: tempRoot,
+        customFolderName: "小米面试",
+        mode: .interactiveArea,
+        now: now
+    )
+    #expect(standalone.folderLabel == "小米面试")
+    #expect(standalone.screenshotsDir.path.hasSuffix("/小米面试/截图"))
+    #expect(standalone.fileURL.lastPathComponent.hasPrefix("小米一面_框选_"))
+    #expect(standalone.fileURL.pathExtension == "png")
+
+    // 2. Active-recording silent snapshot -> tags exact elapsed recording timestamp (04m18s)
+    let activeDir = tempRoot.appendingPathComponent("蚂蚁面试", isDirectory: true)
+    let inSession = InterviewRecorderService.resolveScreenshotOutputURL(
+        baseDir: tempRoot,
+        customFolderName: "蚂蚁面试",
+        activeSessionDir: activeDir,
+        activePrefix: "蚂蚁三面",
+        elapsedSeconds: 258,
+        mode: .silentFullScreen,
+        now: now
+    )
+    #expect(inSession.fileURL.lastPathComponent.hasPrefix("蚂蚁三面_04m18s_快拍_"))
+
+    // 3. Markdown transcript embeds relative links to screenshots captured during the interview
+    let videoURL = activeDir.appendingPathComponent("蚂蚁三面_2026-12-08_15-00-00.mov")
+    let md = InterviewTranscriptService.formatMarkdown(
+        utterances: [TranscriptUtterance(startSeconds: 260, speaker: "面试官", text: "请看这张架构图里的分布式事务链路。")],
+        videoURL: videoURL,
+        durationSeconds: 1800,
+        snapshots: [
+            CapturedInterviewSnapshot(elapsedSeconds: 258, modeLabel: "静默快拍", fileURL: inSession.fileURL)
+        ],
+        generatedAt: now
+    )
+    #expect(md.contains("## 面试快捷截图 (1)"))
+    #expect(md.contains("**[04:18] 静默快拍**"))
+    #expect(md.contains("(截图/蚂蚁三面_04m18s_快拍_"))
+}
+
+@MainActor
+@Test func renderDocumentationScreenshotsIfRequested() throws {
+    guard ProcessInfo.processInfo.environment["CLEANQUIT_RENDER_DOCS"] == "1" else { return }
+
+    let suiteName = "io.github.cleanquit.docshots.\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: suiteName)!
+    defer { defaults.removePersistentDomain(forName: suiteName) }
+
+    let recorder = InterviewRecorderService(defaults: defaults, startTimers: false)
+    recorder.screenPermissionGranted = true
+    recorder.micPermissionGranted = true
+    recorder.speechPermissionGranted = true
+    recorder.hasSenseVoiceReady = true
+    recorder.qualityPreset = .interviewEco
+    recorder.captureSystemAudio = true
+    recorder.captureMicrophone = true
+    recorder.autoTranscribeOnStop = true
+    recorder.sessionFolderName = "小米面试"
+    recorder.customRoundName = ""
+    recorder.areaHotkeyDisplay = "⌥⌘A"
+    recorder.fullHotkeyDisplay = "⌥⌘S"
+    recorder.scheduleConfig = RecordingScheduleConfig(
+        isEnabled: true,
+        targetDate: Date().addingTimeInterval(2 * 3600 + 18 * 60),
+        autoStopMinutes: 90
+    )
+    recorder.scheduleCountdownText = "距自动开录还有 2 小时 18 分"
+    recorder.recentRecordings = [
+        RecordedInterviewItem(
+            videoURL: URL(fileURLWithPath: "/tmp/蚂蚁面试/蚂蚁二面_2026-12-08_14-00-00.mov"),
+            rolesAudioURL: URL(fileURLWithPath: "/tmp/蚂蚁面试/.tracks/蚂蚁二面.roles.m4a"),
+            transcriptURL: URL(fileURLWithPath: "/tmp/蚂蚁面试/蚂蚁二面_2026-12-08_14-00-00.md"),
+            folderName: "蚂蚁面试",
+            createdAt: now,
+            fileSizeBytes: 242 * mb
+        ),
+        RecordedInterviewItem(
+            videoURL: URL(fileURLWithPath: "/tmp/蚂蚁面试/蚂蚁一面_2026-12-04_15-00-00.mov"),
+            rolesAudioURL: URL(fileURLWithPath: "/tmp/蚂蚁面试/.tracks/蚂蚁一面.roles.m4a"),
+            transcriptURL: URL(fileURLWithPath: "/tmp/蚂蚁面试/蚂蚁一面_2026-12-04_15-00-00.md"),
+            folderName: "蚂蚁面试",
+            createdAt: now.addingTimeInterval(-86400),
+            fileSizeBytes: 298 * mb
+        ),
+        RecordedInterviewItem(
+            videoURL: URL(fileURLWithPath: "/tmp/字节面试/字节一面_2026-12-02_15-00-00.mov"),
+            rolesAudioURL: URL(fileURLWithPath: "/tmp/字节面试/.tracks/字节一面.roles.m4a"),
+            transcriptURL: URL(fileURLWithPath: "/tmp/字节面试/字节一面_2026-12-02_15-00-00.md"),
+            folderName: "字节面试",
+            createdAt: now.addingTimeInterval(-172800),
+            fileSizeBytes: 265 * mb
+        )
+    ]
+
+    let vm = CleanerViewModel(recorder: recorder, defaults: defaults)
+    let gb: UInt64 = 1024 * mb
+    vm.memorySnapshot = SystemMemorySnapshot(
+        totalBytes: 16 * gb,
+        usedBytes: UInt64(13.8 * Double(gb)),
+        appMemoryBytes: UInt64(6.4 * Double(gb)),
+        wiredBytes: UInt64(2.9 * Double(gb)),
+        compressedBytes: UInt64(4.5 * Double(gb)),
+        swapUsedBytes: UInt64(3.2 * Double(gb)),
+        swapTotalBytes: 6 * gb
+    )
+    vm.unassignedUserFootprintBytes = UInt64(1.8 * Double(gb))
+
+    func appIcon(_ path: String, fallbackSymbol: String) -> NSImage {
+        if FileManager.default.fileExists(atPath: path) {
+            return NSWorkspace.shared.icon(forFile: path)
+        }
+        return NSImage(systemSymbolName: fallbackSymbol, accessibilityDescription: nil) ?? NSImage()
+    }
+
+    let demoApps: [AppItem] = [
+        AppItem(pid: 101, name: "Visual Studio Code", bundleIdentifier: "com.microsoft.VSCode", bundlePath: "/Applications/Visual Studio Code.app", icon: appIcon("/Applications/Visual Studio Code.app", fallbackSymbol: "chevron.left.forwardslash.chevron.right"), memoryBytes: UInt64(4.2 * Double(gb)), processCount: 15, associatedPIDs: [101]),
+        AppItem(pid: 102, name: "PyCharm", bundleIdentifier: "com.jetbrains.pycharm", bundlePath: "/Applications/PyCharm.app", icon: appIcon("/Applications/PyCharm.app", fallbackSymbol: "hammer.fill"), memoryBytes: UInt64(2.9 * Double(gb)), processCount: 11, associatedPIDs: [102]),
+        AppItem(pid: 103, name: "Google Chrome", bundleIdentifier: "com.google.Chrome", bundlePath: "/Applications/Google Chrome.app", icon: appIcon("/Applications/Google Chrome.app", fallbackSymbol: "globe"), memoryBytes: 1180 * mb, processCount: 14, associatedPIDs: [103]),
+        AppItem(pid: 104, name: "Preview", bundleIdentifier: "com.apple.Preview", bundlePath: "/System/Applications/Preview.app", icon: appIcon("/System/Applications/Preview.app", fallbackSymbol: "doc.richtext"), memoryBytes: 640 * mb, processCount: 3, associatedPIDs: [104]),
+        AppItem(pid: 105, name: "微信", bundleIdentifier: "com.tencent.xinWeChat", bundlePath: "/Applications/WeChat.app", icon: appIcon("/Applications/WeChat.app", fallbackSymbol: "message.fill"), memoryBytes: 820 * mb, processCount: 5, associatedPIDs: [105]),
+        AppItem(pid: 106, name: "钉钉", bundleIdentifier: "com.alibaba.DingTalkMac", bundlePath: "/Applications/DingTalk.app", icon: appIcon("/Applications/DingTalk.app", fallbackSymbol: "video.fill"), memoryBytes: 680 * mb, processCount: 6, associatedPIDs: [106]),
+        AppItem(pid: 107, name: "Clash Verge", bundleIdentifier: "io.github.clash-verge-rev.clash-verge-rev", bundlePath: "/Applications/Clash Verge.app", icon: appIcon("/Applications/Clash Verge.app", fallbackSymbol: "network"), memoryBytes: 190 * mb, processCount: 3, associatedPIDs: [107])
+    ]
+    vm.runningApps = demoApps
+    vm.cleanupMode = .keepSelected
+    vm.keptAppKeys = ["com.jetbrains.pycharm", "com.google.Chrome"]
+    vm.reclaimableGroups = [
+        ReclaimableProcessGroup(
+            id: "demo-headless",
+            title: "无头浏览器自动化实例 (PID 94470)",
+            subtitle: "包含 3 个关联进程，闲置时可安全回收",
+            kind: .bloatedTool,
+            pids: [94470],
+            memoryBytes: 1450 * mb
+        ),
+        ReclaimableProcessGroup(
+            id: "demo-bloat",
+            title: "闲置小程序容器 (WeChatAppEx)",
+            subtitle: "回收后不影响主软件登录与消息收发",
+            kind: .essentialBloat,
+            pids: [95100],
+            memoryBytes: 520 * mb
+        )
+    ]
+    vm.selectedReclaimableIDs = ["demo-headless", "demo-bloat"]
+
+    let docsDir = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent()
+        .deletingLastPathComponent()
+        .deletingLastPathComponent()
+        .appendingPathComponent("docs/screenshots", isDirectory: true)
+    try FileManager.default.createDirectory(at: docsDir, withIntermediateDirectories: true)
+
+    try renderPopoverCardPNG(
+        rootView: MenuBarContentView(
+            viewModel: vm,
+            autoRefreshOnAppear: false,
+            initialTab: .recorder
+        ),
+        to: docsDir.appendingPathComponent("interview-recorder.png")
+    )
+    try renderPopoverCardPNG(
+        rootView: MenuBarContentView(
+            viewModel: vm,
+            autoRefreshOnAppear: false,
+            initialTab: .cleaner,
+            showDeepCleanDetails: true
+        ),
+        to: docsDir.appendingPathComponent("keep-mode-overview.png")
+    )
+}
+
+import SwiftUI
+
+@MainActor
+private func renderPopoverCardPNG<V: View>(rootView: V, to outputURL: URL) throws {
+    let card = ZStack {
+        LinearGradient(
+            colors: [
+                Color(red: 0.93, green: 0.95, blue: 0.98),
+                Color(red: 0.89, green: 0.92, blue: 0.96)
+            ],
+            startPoint: .topLeading,
+            endPoint: .bottomTrailing
+        )
+        rootView
+            .background(Color(nsColor: .windowBackgroundColor))
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .stroke(Color.black.opacity(0.10), lineWidth: 1)
+            )
+            .shadow(color: Color.black.opacity(0.14), radius: 14, x: 0, y: 6)
+            .padding(22)
+    }
+    .environment(\.colorScheme, .light)
+
+    let hosting = NSHostingView(rootView: card)
+    hosting.appearance = NSAppearance(named: .aqua)
+    let fitting = hosting.fittingSize
+    let size = NSSize(width: max(460, ceil(fitting.width)), height: max(300, ceil(fitting.height)))
+    hosting.frame = NSRect(origin: .zero, size: size)
+    hosting.layoutSubtreeIfNeeded()
+
+    let scale: CGFloat = 2.0
+    guard let rep = NSBitmapImageRep(
+        bitmapDataPlanes: nil,
+        pixelsWide: Int(size.width * scale),
+        pixelsHigh: Int(size.height * scale),
+        bitsPerSample: 8,
+        samplesPerPixel: 4,
+        hasAlpha: true,
+        isPlanar: false,
+        colorSpaceName: .deviceRGB,
+        bytesPerRow: 0,
+        bitsPerPixel: 0
+    ) else {
+        throw NSError(domain: "DocShot", code: 1)
+    }
+    rep.size = size
+    hosting.cacheDisplay(in: hosting.bounds, to: rep)
+    guard let png = rep.representation(using: .png, properties: [:]) else {
+        throw NSError(domain: "DocShot", code: 2)
+    }
+    try png.write(to: outputURL, options: .atomic)
+}

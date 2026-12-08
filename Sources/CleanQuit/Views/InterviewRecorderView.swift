@@ -4,8 +4,9 @@ struct InterviewRecorderView: View {
     @ObservedObject var recorder: InterviewRecorderService
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 7) {
             permissionAndEngineCard
+            quickScreenshotCard
             archiveFolderCard
             captureSettingsCard
             primaryRecordButton
@@ -26,9 +27,10 @@ struct InterviewRecorderView: View {
     }
 
     private var permissionAndEngineCard: some View {
-        let asrEngineLabel = InterviewTranscriptService.hasLocalSenseVoiceEngine
-            ? "SenseVoice 大模型离线引擎 (中英高精)"
-            : "Apple 神经网络离线转写"
+        let ready = recorder.hasSenseVoiceReady
+        let asrEngineLabel = ready
+            ? "SenseVoiceSmall 离线大模型 (中英高精 · 录制期 0 驻留)"
+            : "Apple 神经网络离线转写 (录制期 0 驻留)"
 
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
@@ -60,17 +62,86 @@ struct InterviewRecorderView: View {
                 .help("打开 ~/Movies/CleanQuit面试录像/测试（与正式面试目录完全隔离）")
             }
 
-            HStack(spacing: 4) {
+            HStack(spacing: 5) {
                 Image(systemName: "waveform.badge.magnifyingglass")
                     .font(.caption2)
                     .foregroundStyle(.teal)
-                Text("转写引擎：\(asrEngineLabel) · 录制期 0% 额外占用，停录后自动生成分角色 .md")
+                Text("转写：\(asrEngineLabel)")
                     .font(.system(size: 10))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
+
+                Spacer(minLength: 4)
+
+                if ready {
+                    Text("已就绪")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(.teal)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(Color.teal.opacity(0.14))
+                        .clipShape(Capsule())
+                } else if recorder.isInstallingASRModel {
+                    ProgressView().controlSize(.mini)
+                    Text("配置中…")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.teal)
+                } else {
+                    Button("一键配置高精模型") {
+                        recorder.installOfflineASRModel()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.teal)
+                    .controlSize(.mini)
+                    .help("自动下载配置 SenseVoiceSmall (int8) + Silero VAD 至 ~/Library/Application Support/CleanQuit/asr（平时 0 内存占用）")
+                }
             }
         }
         .padding(8)
+        .background(Color(nsColor: .controlBackgroundColor))
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+    }
+
+    private var quickScreenshotCard: some View {
+        let areaSuffix = recorder.areaHotkeyDisplay.isEmpty ? "" : " \(recorder.areaHotkeyDisplay)"
+        let fullSuffix = recorder.fullHotkeyDisplay.isEmpty ? "" : " \(recorder.fullHotkeyDisplay)"
+
+        return HStack(spacing: 6) {
+            Image(systemName: "camera.viewfinder")
+                .font(.caption)
+                .foregroundStyle(.indigo)
+            Text("快捷截图")
+                .font(.caption.weight(.semibold))
+            Text("0驻留·复制+归档")
+                .font(.system(size: 9))
+                .foregroundStyle(.secondary)
+
+            Spacer(minLength: 4)
+
+            Button("框选\(areaSuffix)") {
+                recorder.captureQuickScreenshot(mode: .interactiveArea, dismissPopoverFirst: true)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.mini)
+            .help("框选或按空格截取窗口：自动复制到剪贴板并归档至当前面试大目录/截图/")
+
+            Button("静默快拍\(fullSuffix)") {
+                recorder.captureQuickScreenshot(mode: .silentFullScreen, dismissPopoverFirst: true)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(.indigo)
+            .controlSize(.mini)
+            .help("无快门声、不切鼠标，50ms 静默抓拍全屏并复制剪贴板 + 归档（录制中自动写入逐字稿时间轴）")
+
+            Button("截图夹") {
+                recorder.openScreenshotsFolder()
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.mini)
+            .help("打开当前面试大目录的「截图」子文件夹")
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
         .background(Color(nsColor: .controlBackgroundColor))
         .clipShape(RoundedRectangle(cornerRadius: 8))
     }
@@ -271,14 +342,19 @@ struct InterviewRecorderView: View {
 
                 Spacer()
 
+                Text("时长")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+
                 Picker("自动停止", selection: $recorder.scheduleConfig.autoStopMinutes) {
                     Text("录 60 分钟").tag(60)
                     Text("录 90 分钟").tag(90)
                     Text("录 120 分钟").tag(120)
                     Text("手动停止").tag(0)
                 }
+                .labelsHidden()
                 .controlSize(.small)
-                .frame(width: 118)
+                .frame(width: 98)
             }
             .font(.caption)
 
