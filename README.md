@@ -159,6 +159,7 @@
 4. **常驻应用无感瘦身与外置盘 Spotlight 内存防爆**：
    - 在**绝对不退出微信、系统输入法、代理工具（Clash Verge / Surge）、远程连接（UU远程 / Tailscale）**等常驻软件的前提下，支持一键无感剥离回收闲置小程序容器（`WeChatAppEx`）与闲置输入法设置窗口进程。
    - 实时监测 `mds_stores` / `mdsync`：当外置 exFAT/NTFS 移动硬盘引发 Spotlight 索引内存暴涨（数 GB）时，支持免管理员密码一键写入 `.metadata_never_index` 永久止血（绝不强制弹出正在备份的硬盘）。
+5. **配套桌面工作台菜单栏联动收纳（Companion App Stash）**：支持通过 `DistributedNotificationCenter` 自动接收并收纳配套工具（如 [ccauth](https://github.com/qzkinhit/ccauth) 点击关闭按钮后直接缩入 CleanQuit 图标顶部的「已收纳应用」托盘卡片，一键恢复窗口且清理内存时自动免杀保护，避免顶部菜单栏图标拥挤）。
 
 ---
 
@@ -168,14 +169,14 @@
 
 前往 [GitHub Releases](https://github.com/qzkinhit/CleanQuit/releases) 下载对应系统的最新压缩包：
 
-#### 🍎 macOS 版（`CleanQuit-v2.5.0-macos-arm64.zip`）
+#### 🍎 macOS 版（`CleanQuit-v2.5.1-macos-arm64.zip`）
 - **系统要求**：macOS 13.0 (Ventura) 或更高版本
 - **安装步骤**：
   1. 解压后将 `CleanQuit.app` 拖入 `/Applications`（应用程序）目录并双击启动，顶栏即出现状态图标。
   2. 默认快捷键：一键清理 `⌥⌘K` ｜ 框选截图 `⌥⌘A` ｜ 50ms 静默快拍 `⌥⌘S`。
   3. 切换到「面试录屏」标签页点击 **「一键配置高精模型」** 即可自动部署离线 `SenseVoiceSmall + Silero VAD` 引擎。
 
-#### 🪟 Windows 免安装绿色单文件版（`CleanQuit-v2.5.0-windows-x64.zip`）
+#### 🪟 Windows 免安装绿色单文件版（`CleanQuit-v2.5.1-windows-x64.zip`）
 - **系统要求**：Windows 10 / Windows 11 (64 位)，**零运行时依赖**（静态 `/MT` 编译，无需安装 `.NET` 或 `VC++` 运行库，单文件 `< 1 MB`，待机内存 `< 15 MB`）
 - **使用步骤**：
   1. 解压后直接双击运行 `CleanQuit.exe`（关闭主窗口后自动最小化驻留右下角系统托盘，左键单击托盘图标随时呼出）。

@@ -1360,7 +1360,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
                 std::ofstream ofs(cq::u8path_safe(out_utf8), std::ios::binary | std::ios::trunc);
                 ofs << "{\n"
                     << "  \"platform\": \"windows-x64\",\n"
-                    << "  \"version\": \"2.5.0\",\n"
+                    << "  \"version\": \"2.5.1\",\n"
                     << "  \"totalPhysBytes\": " << mem.total_phys_bytes << ",\n"
                     << "  \"memoryLoadPercent\": " << mem.memory_load_percent << ",\n"
                     << "  \"scannedAppGroups\": " << apps.size() << ",\n"

@@ -218,7 +218,7 @@ struct SettingsView: View {
             Spacer(minLength: 0)
 
             HStack {
-                Text("CleanQuit 2.5 · MIT Open Source")
+                Text("CleanQuit 2.5.1 · MIT Open Source")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                 Spacer()

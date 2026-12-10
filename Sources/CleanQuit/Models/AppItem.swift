@@ -56,3 +56,30 @@ struct AppItem: Identifiable, Hashable {
         hasher.combine(bundleIdentifier)
     }
 }
+
+enum CompanionStashNotification {
+    static let register = Notification.Name("io.github.cleanquit.stash.register")
+    static let unregister = Notification.Name("io.github.cleanquit.stash.unregister")
+    static let ack = Notification.Name("io.github.cleanquit.stash.ack")
+    static let restore = Notification.Name("io.github.cleanquit.stash.restore")
+    static let quit = Notification.Name("io.github.cleanquit.stash.quit")
+    static let ping = Notification.Name("io.github.cleanquit.stash.ping")
+}
+
+struct StashedCompanionApp: Identifiable, Equatable {
+    let bundleID: String
+    var name: String
+    var subtitle: String
+    var pid: pid_t
+    var bundlePath: String?
+    var icon: NSImage
+
+    var id: String { bundleID }
+
+    static func == (lhs: StashedCompanionApp, rhs: StashedCompanionApp) -> Bool {
+        lhs.bundleID == rhs.bundleID &&
+        lhs.name == rhs.name &&
+        lhs.subtitle == rhs.subtitle &&
+        lhs.pid == rhs.pid
+    }
+}

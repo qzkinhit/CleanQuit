@@ -118,6 +118,7 @@ final class CleanerViewModel: ObservableObject {
     @Published var systemDiagnostics: SystemDiagnosticsReport?
     @Published var unassignedUserFootprintBytes: UInt64 = 0
     @Published var isRunningSystemFix: Bool = false
+    @Published var stashedApps: [StashedCompanionApp] = []
     let recorder: InterviewRecorderService
 
     private let appCleaner: AppCleanerService
@@ -136,6 +137,7 @@ final class CleanerViewModel: ObservableObject {
     private let diskImageCleaner: DiskImageCleanerService
     private let defaults: UserDefaults
     private var cancellables: Set<AnyCancellable> = []
+    private var stashObserverTokens: [NSObjectProtocol] = []
 
     private enum Keys {
         static let cleanupMode = "cleanquit.cleanupMode"
@@ -279,6 +281,7 @@ final class CleanerViewModel: ObservableObject {
 
         refreshApps()
         observeWorkspaceNotifications()
+        observeCompanionStashNotifications()
         syncHotkeyRegistration()
         syncLaunchAtLoginState()
 
@@ -300,6 +303,9 @@ final class CleanerViewModel: ObservableObject {
 
     func isEssential(_ item: AppItem) -> Bool {
         let key = item.persistenceKey
+        if let bid = item.bundleIdentifier, stashedApps.contains(where: { $0.bundleID == bid }) {
+            return true
+        }
         if whitelistedKeys.contains(key) {
             return true
         }
@@ -464,6 +470,7 @@ final class CleanerViewModel: ObservableObject {
         let activeKeys = Set(runningApps.map(\.persistenceKey))
         selectedAppKeys = selectedAppKeys.intersection(activeKeys)
         forcedEssentialQuitKeys = forcedEssentialQuitKeys.intersection(activeKeys)
+        pruneDeadStashedApps()
 
         refreshSystemDiagnosticsIfNeeded(force: forceDiagnostics)
     }
@@ -913,6 +920,127 @@ final class CleanerViewModel: ObservableObject {
                 self?.lastActivation[pid] = Date()
             }
             .store(in: &cancellables)
+    }
+
+    // MARK: - Companion App Stash (e.g. ccauth minimized into CleanQuit tray)
+
+    private func observeCompanionStashNotifications() {
+        let dnc = DistributedNotificationCenter.default()
+        let regTok = dnc.addObserver(
+            forName: CompanionStashNotification.register,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            let info = note.userInfo ?? [:]
+            guard let bundleID = info["bundleID"] as? String, !bundleID.isEmpty else { return }
+            let name = (info["name"] as? String) ?? bundleID
+            let subtitle = (info["subtitle"] as? String) ?? "已收纳到 CleanQuit"
+            let bundlePath = info["bundlePath"] as? String
+            let pidStr = (info["pid"] as? String) ?? ""
+            let pid = pid_t(Int32(pidStr) ?? (info["pid"] as? Int32 ?? 0))
+            Task { @MainActor in
+                self?.handleCompanionRegister(
+                    bundleID: bundleID,
+                    name: name,
+                    subtitle: subtitle,
+                    pid: pid,
+                    bundlePath: bundlePath
+                )
+            }
+        }
+        let unregTok = dnc.addObserver(
+            forName: CompanionStashNotification.unregister,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            guard let bundleID = note.userInfo?["bundleID"] as? String else { return }
+            Task { @MainActor in
+                self?.stashedApps.removeAll { $0.bundleID == bundleID }
+            }
+        }
+        stashObserverTokens = [regTok, unregTok]
+
+        dnc.postNotificationName(
+            CompanionStashNotification.ping,
+            object: nil,
+            userInfo: ["host": "io.github.cleanquit.app"],
+            deliverImmediately: true
+        )
+    }
+
+    func handleCompanionRegister(
+        bundleID: String,
+        name: String,
+        subtitle: String,
+        pid: pid_t,
+        bundlePath: String?
+    ) {
+        let icon: NSImage = {
+            if pid > 0, let running = NSRunningApplication(processIdentifier: pid), let ic = running.icon {
+                return ic
+            }
+            if let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first,
+               let ic = running.icon {
+                return ic
+            }
+            if let path = bundlePath, FileManager.default.fileExists(atPath: path) {
+                return NSWorkspace.shared.icon(forFile: path)
+            }
+            return EssentialAppPolicy.resolveAppDisplay(forKey: bundleID, fallbackName: name).icon
+        }()
+
+        let entry = StashedCompanionApp(
+            bundleID: bundleID,
+            name: name,
+            subtitle: subtitle,
+            pid: pid,
+            bundlePath: bundlePath,
+            icon: icon
+        )
+        if let idx = stashedApps.firstIndex(where: { $0.bundleID == bundleID }) {
+            stashedApps[idx] = entry
+        } else {
+            stashedApps.append(entry)
+        }
+
+        DistributedNotificationCenter.default().postNotificationName(
+            CompanionStashNotification.ack,
+            object: nil,
+            userInfo: ["bundleID": bundleID, "host": "io.github.cleanquit.app"],
+            deliverImmediately: true
+        )
+    }
+
+    func pruneDeadStashedApps() {
+        guard !stashedApps.isEmpty else { return }
+        stashedApps.removeAll { item in
+            if item.pid > 0, let app = NSRunningApplication(processIdentifier: item.pid), !app.isTerminated {
+                return false
+            }
+            let matches = NSRunningApplication.runningApplications(withBundleIdentifier: item.bundleID)
+            return !matches.contains(where: { !$0.isTerminated })
+        }
+    }
+
+    func restoreStashedApp(_ item: StashedCompanionApp) {
+        DistributedNotificationCenter.default().postNotificationName(
+            CompanionStashNotification.restore,
+            object: nil,
+            userInfo: ["bundleID": item.bundleID],
+            deliverImmediately: true
+        )
+        stashedApps.removeAll { $0.bundleID == item.bundleID }
+        NSApp.keyWindow?.orderOut(nil)
+    }
+
+    func quitStashedApp(_ item: StashedCompanionApp) {
+        DistributedNotificationCenter.default().postNotificationName(
+            CompanionStashNotification.quit,
+            object: nil,
+            userInfo: ["bundleID": item.bundleID],
+            deliverImmediately: true
+        )
+        stashedApps.removeAll { $0.bundleID == item.bundleID }
     }
 
     // MARK: - Speed up

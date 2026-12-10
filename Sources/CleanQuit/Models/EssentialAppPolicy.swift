@@ -19,6 +19,7 @@ enum EssentialAppPolicy {
         ("com.tencent.xinWeChat", "微信"),
         ("com.tencent.qq", "QQ"),
         ("com.ccswitch.desktop", "CC Switch"),
+        ("io.github.qzkinhit.ccauth", "ccauth"),
         ("com.netease.uuremote", "UU远程"),
         ("com.caldis.Mos", "Mos"),
         ("me.waydabber.BetterDummy", "BetterDisplay"),

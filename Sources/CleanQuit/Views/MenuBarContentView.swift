@@ -53,6 +53,9 @@ struct MenuBarContentView: View {
     private var mainContent: some View {
         VStack(spacing: 9) {
             headerBar
+            if !viewModel.stashedApps.isEmpty {
+                stashedAppsSection
+            }
             workspaceTabSwitcher
 
             if activeTab == .recorder {
@@ -62,6 +65,69 @@ struct MenuBarContentView: View {
             }
         }
         .padding(13)
+    }
+
+    private var stashedAppsSection: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 5) {
+                Image(systemName: "tray.and.arrow.down.fill")
+                    .font(.caption2)
+                    .foregroundStyle(Color.accentColor)
+                Text("已收纳应用 (\(viewModel.stashedApps.count))")
+                    .font(.caption.weight(.semibold))
+                Text("· 点击直接恢复主界面")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                Spacer()
+            }
+            ForEach(viewModel.stashedApps) { item in
+                HStack(spacing: 8) {
+                    Button {
+                        viewModel.restoreStashedApp(item)
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(nsImage: item.icon)
+                                .resizable()
+                                .frame(width: 20, height: 20)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(item.name)
+                                    .font(.subheadline.weight(.semibold))
+                                    .lineLimit(1)
+                                Text(item.subtitle)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                            Spacer()
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+
+                    Button("打开窗口") {
+                        viewModel.restoreStashedApp(item)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+
+                    Button {
+                        viewModel.quitStashedApp(item)
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.borderless)
+                    .help("彻底退出 \(item.name)")
+                }
+                .padding(.horizontal, 7)
+                .padding(.vertical, 4)
+                .background(Color(nsColor: .controlBackgroundColor))
+                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            }
+        }
+        .padding(8)
+        .background(Color.accentColor.opacity(0.09))
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 
     private var workspaceTabSwitcher: some View {

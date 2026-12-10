@@ -110,6 +110,8 @@ Capture fleeting shared PPT diagrams, system-design prompts, or coding problems 
 4. **Non-Disruptive Essential Slimming & External-Drive Spotlight Guard**:
    - Reclaims bloated mini-program containers (`WeChatAppEx`) and idle input-method settings windows **without quitting** chat apps, input methods, VPN proxies (Clash Verge / Surge), or remote-desktop tools (UURemote / Tailscale).
    - Detects multi-GB `mds_stores` / `mdsync` Spotlight bloat on external exFAT/NTFS drives and excludes them non-disruptively via `.metadata_never_index` without root privileges or unmounting active backup drives.
+5. **Companion App Menu-Bar Stash Hub**:
+   - Companion developer tools such as [ccauth](https://github.com/qzkinhit/ccauth) automatically fold into CleanQuit's single menu-bar popover when closed (`×`), allowing one-click window restoration and automatic cleanup protection without cluttering the macOS menu bar.
 
 ---
 
@@ -119,14 +121,14 @@ Capture fleeting shared PPT diagrams, system-design prompts, or coding problems 
 
 Download the prebuilt archive for your platform from [GitHub Releases](https://github.com/qzkinhit/CleanQuit/releases):
 
-#### 🍎 macOS (`CleanQuit-v2.5.0-macos-arm64.zip`)
+#### 🍎 macOS (`CleanQuit-v2.5.1-macos-arm64.zip`)
 - **Requirements**: macOS 13.0 (Ventura) or later
 - **Steps**:
   1. Unzip, drag `CleanQuit.app` into `/Applications`, and launch it.
   2. Default global hotkeys: Cleanup `⌥⌘K` ｜ Area Screenshot `⌥⌘A` ｜ 50ms Silent Snapshot `⌥⌘S`.
   3. Switch to the **面试录屏 (Interview Recorder)** tab and click **"一键配置高精模型"** to auto-install the offline `SenseVoiceSmall + Silero VAD` engine.
 
-#### 🪟 Windows Portable Single-Executable (`CleanQuit-v2.5.0-windows-x64.zip`)
+#### 🪟 Windows Portable Single-Executable (`CleanQuit-v2.5.1-windows-x64.zip`)
 - **Requirements**: Windows 10 or Windows 11 (x64) — **zero runtime dependencies** (statically linked `/MT` C++17 binary `< 1 MB`, no `.NET` or VC++ Redistributable required, `< 15 MB` idle RAM).
 - **Steps**:
   1. Unzip and run `CleanQuit.exe` directly (closing the window minimizes cleanly to the Windows System Tray).

@@ -65,6 +65,11 @@ import Testing
         bundlePath: "/Applications/CC Switch.app"
     ))
     #expect(EssentialAppPolicy.isBuiltInEssential(
+        name: "ccauth",
+        bundleIdentifier: "io.github.qzkinhit.ccauth",
+        bundlePath: "/Applications/ccauth.app"
+    ))
+    #expect(EssentialAppPolicy.isBuiltInEssential(
         name: "UU远程",
         bundleIdentifier: "com.netease.uuremote",
         bundlePath: "/Applications/UURemote.app"

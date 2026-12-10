@@ -1,4 +1,4 @@
-CleanQuit v2.5.0 for Windows (x64 免安装绿色单文件版)
+CleanQuit v2.5.1 for Windows (x64 免安装绿色单文件版)
 ======================================================
 
 1. 直接双击运行 `CleanQuit.exe` 即可启动（无需安装 .NET 或 VC++ 运行库，待机内存 < 15 MB）。
