@@ -18,7 +18,7 @@ jobs:
 
       - name: Configure CMake (MSVC x64 Static /MT)
         run: |
-          cmake -S windows -B build-win -G "Visual Studio 17 2022" -A x64
+          cmake -S windows -B build-win -A x64
 
       - name: Build CleanQuit.exe and CleanQuitWinTests.exe (Release)
         run: |
