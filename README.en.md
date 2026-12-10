@@ -1,12 +1,12 @@
 <h1 align="center">CleanQuit</h1>
 
 <p align="center">
-  <strong>Ultra-Lightweight Native macOS Menu-Bar Memory Cleaner · Anti-Freeze Interview Recorder · Zero-RAM Quick Screenshot · Offline Dual-Role Transcript Workbench</strong>
+  <strong>Ultra-Lightweight Native macOS &amp; Windows Memory Cleaner · Anti-Freeze Interview Recorder · Zero-RAM Quick Screenshot · Offline Dual-Role Transcript Workbench</strong>
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Platform-macOS%2013.0%2B-blue" alt="macOS 13.0+" />
-  <img src="https://img.shields.io/badge/Swift-5.9%2B-F05138?logo=swift&logoColor=white" alt="Swift 5.9+" />
+  <img src="https://img.shields.io/badge/macOS-13.0%2B%20(Apple%20Silicon%20%2F%20Intel)-blue" alt="macOS 13.0+" />
+  <img src="https://img.shields.io/badge/Windows-10%20%2F%2011%20(x64%20Portable)-0078D4?logo=windows&logoColor=white" alt="Windows 10/11 x64" />
   <img src="https://img.shields.io/badge/Idle%20RAM-%3C%2025%20MB-success" alt="Idle RAM < 25 MB" />
   <img src="https://img.shields.io/badge/Recording%20CPU-%3C%202%25-teal" alt="Recording CPU < 2%" />
   <img src="https://img.shields.io/badge/License-MIT-green" alt="MIT License" />
@@ -18,7 +18,7 @@
 
 ---
 
-**CleanQuit** is an ultra-lightweight native macOS menu-bar utility built directly on SwiftUI, Darwin kernel APIs, and Apple hardware media frameworks—with **zero Electron/web views and zero resident background daemons**. Designed especially for **16 GB / 24 GB Apple Silicon & Intel Macs**, it combines two tightly integrated workspaces:
+**CleanQuit** is an ultra-lightweight cross-platform native desktop utility—built with SwiftUI, Darwin kernel APIs, and `ScreenCaptureKit` on **macOS**, and native C++17 Win32, `WASAPI`, and `Media Foundation` (single static portable `.exe`) on **Windows 10/11**—with **zero Electron/web views and zero resident background daemons**. Designed especially for **16 GB / 24 GB laptops**, it combines two tightly integrated workspaces:
 
 1. **Kernel-Accurate Memory Optimization & One-Click SpeedUp**: Keep your active workflow apps and batch-reclaim everything else, or click the elevated **"⚡ Speed Up" (`一键加速`)** capsule to sample 2-second CPU and kernel disk-I/O deltas—safely reclaiming orphaned MCP/Playwright servers, headless browser leaks, and idle mini-program subtrees while strictly protecting active IDEs, terminal coding agents (Claude CLI / Codex), and background backup jobs.
 2. **Ultra-Lightweight Interview Recorder, Quick Screenshot & Offline Dual-Role Transcript Workbench**: Purpose-built for online technical interviews (DingTalk, Tencent Meeting, Feishu/Lark, Zoom). Records screen + system audio + microphone at **`< 2%` CPU and `~350 MB/hour`** with **zero screen-sharing freeze**, **`0 MB` resident ASR memory during recording**, **50ms silent full-screen snapshots (`⌥⌘S`) & region capture (`⌥⌘A`)**, automatic two-tier company folder + round numbering (`Round 1 / Round 2 / Round 3`), and offline `SenseVoiceSmall + Silero VAD` dual-speaker (`Interviewer` vs. `Me`) Markdown transcripts.
@@ -113,34 +113,46 @@ Capture fleeting shared PPT diagrams, system-design prompts, or coding problems 
 
 ---
 
-## 📦 Installation & Quick Start
+## 📦 Installation & Quick Start (macOS & Windows)
 
-### Requirements
-- **OS**: macOS 13.0 (Ventura) or later (Apple Silicon & Intel)
-- **Build Tools** (source build only): Swift 5.9+ (Xcode or Command Line Tools)
+### Option 1: Prebuilt Releases (Recommended)
 
-### Option 1: Prebuilt Release (Recommended)
-1. Download `CleanQuit-v2.4.1-macos-arm64.zip` from [GitHub Releases](https://github.com/qzkinhit/CleanQuit/releases).
-2. Unzip, drag `CleanQuit.app` into `/Applications`, and launch it.
-3. *(Optional)* Switch to the **面试录屏 (Interview Recorder)** tab and click **"一键配置高精模型"** to auto-install the offline `SenseVoiceSmall + Silero VAD` speech engine in one click.
+Download the prebuilt archive for your platform from [GitHub Releases](https://github.com/qzkinhit/CleanQuit/releases):
 
-### Option 2: Throttled Low-Load Build from Source
-Build scripts run throttled (`nice -n 15`, `-j 2`) so compilation never spikes CPU/Swap or stutters remote-desktop sessions:
+#### 🍎 macOS (`CleanQuit-v2.5.0-macos-arm64.zip`)
+- **Requirements**: macOS 13.0 (Ventura) or later
+- **Steps**:
+  1. Unzip, drag `CleanQuit.app` into `/Applications`, and launch it.
+  2. Default global hotkeys: Cleanup `⌥⌘K` ｜ Area Screenshot `⌥⌘A` ｜ 50ms Silent Snapshot `⌥⌘S`.
+  3. Switch to the **面试录屏 (Interview Recorder)** tab and click **"一键配置高精模型"** to auto-install the offline `SenseVoiceSmall + Silero VAD` engine.
 
+#### 🪟 Windows Portable Single-Executable (`CleanQuit-v2.5.0-windows-x64.zip`)
+- **Requirements**: Windows 10 or Windows 11 (x64) — **zero runtime dependencies** (statically linked `/MT` C++17 binary `< 1 MB`, no `.NET` or VC++ Redistributable required, `< 15 MB` idle RAM).
+- **Steps**:
+  1. Unzip and run `CleanQuit.exe` directly (closing the window minimizes cleanly to the Windows System Tray).
+  2. Default global hotkeys: Cleanup `Ctrl+Alt+K` ｜ Area Screenshot `Ctrl+Alt+A` ｜ 50ms Silent Snapshot `Ctrl+Alt+S`.
+  3. Recordings & dual-role transcripts archive automatically under `%USERPROFILE%\Videos\CleanQuit面试录像\` (`WASAPI Loopback` system audio = `Interviewer`, Microphone = `Me`). Click **"一键配置高精模型"** in-app (or run `setup_asr.ps1`) for one-click offline `SenseVoiceSmall + Silero VAD` deployment.
+
+### Option 2: Build from Source
+
+#### macOS (Swift Package Manager, throttled low-load build)
 ```bash
 git clone https://github.com/qzkinhit/CleanQuit.git
 cd CleanQuit
-
-# Run unit test suite
 nice -n 15 swift test -j 2
-
-# Build release bundle and install to /Applications/CleanQuit.app
 chmod +x scripts/build_app.sh scripts/setup_asr.sh
 ./scripts/build_app.sh --install
 open /Applications/CleanQuit.app
+```
 
-# (Optional) One-command CLI setup for offline SenseVoiceSmall + Silero VAD
-./scripts/setup_asr.sh
+#### Windows (CMake + MSVC C++17)
+```powershell
+git clone https://github.com/qzkinhit/CleanQuit.git
+cd CleanQuit
+cmake -S windows -B build-win -A x64
+cmake --build build-win --config Release --parallel 2
+.\build-win\Release\CleanQuitWinTests.exe
+.\build-win\Release\CleanQuit.exe
 ```
 
 ---

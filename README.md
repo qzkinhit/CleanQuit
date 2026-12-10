@@ -1,12 +1,12 @@
 <h1 align="center">CleanQuit</h1>
 
 <p align="center">
-  <strong>超轻量原生 macOS 菜单栏智能内存清理 · 防黑屏面试录屏 · 0 驻留快捷截图 · 离线双角色逐字稿工作台</strong>
+  <strong>超轻量原生 macOS &amp; Windows 智能内存清理 · 防黑屏面试录屏 · 0 驻留快捷截图 · 离线双角色逐字稿工作台</strong>
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Platform-macOS%2013.0%2B-blue" alt="macOS 13.0+" />
-  <img src="https://img.shields.io/badge/Swift-5.9%2B-F05138?logo=swift&logoColor=white" alt="Swift 5.9+" />
+  <img src="https://img.shields.io/badge/macOS-13.0%2B%20(Apple%20Silicon%20%2F%20Intel)-blue" alt="macOS 13.0+" />
+  <img src="https://img.shields.io/badge/Windows-10%20%2F%2011%20(x64%20Portable)-0078D4?logo=windows&logoColor=white" alt="Windows 10/11 x64" />
   <img src="https://img.shields.io/badge/Idle%20RAM-%3C%2025%20MB-success" alt="Idle RAM < 25 MB" />
   <img src="https://img.shields.io/badge/Recording%20CPU-%3C%202%25-teal" alt="Recording CPU < 2%" />
   <img src="https://img.shields.io/badge/License-MIT-green" alt="MIT License" />
@@ -18,7 +18,7 @@
 
 ---
 
-**CleanQuit** 是一款完全基于 SwiftUI、Darwin 内核接口与 Apple 原生媒体框架构建的**超轻量 macOS 菜单栏生产力工具**，无任何第三方重型框架或常驻后台守护进程。它专为 **16 GB / 24 GB 等中小内存 Mac 开发者与求职者**解决两大高频痛点：
+**CleanQuit** 是一款完全基于操作系统底层原生接口（macOS 端采用 SwiftUI + Darwin `libproc` + `ScreenCaptureKit`；Windows 端采用原生 Win32/C++17 + `WASAPI` + `Media Foundation`，静态单文件免安装）构建的**跨平台超轻量桌面生产力工具**，无任何 Electron/WebView 套壳或常驻后台守护进程。它专为 **16 GB / 24 GB 等中小内存 Mac 与 Windows 笔记本开发者及求职者**解决两大高频痛点：
 
 1. **智能内存清理与系统止血**：采用「选保留 · 关其余」与立体 **「⚡ 一键加速」** 双机制，结合跨 UID 进程责任链与内核磁盘读写采样，在不误伤前台工作、终端 AI 智能体（Claude CLI / Codex）和后台备份任务的前提下，精准回收无主孤儿进程、闲置小程序容器与交换区（Swap）压力。
 2. **超轻量技术面试录屏、快捷截图与双角色复盘工作台**：针对钉钉、腾讯会议、飞书等在线技术面试深度定制——录制全程 **CPU `< 2%`、语音转写 0 内存驻留**、屏幕共享绝不黑屏卡帧；支持 **50ms 无声全屏快拍（`⌥⌘S`）与框选截图（`⌥⌘A`）**，停录后自动调用本地离线语音大模型生成区分 **「面试官 / 我」** 的时间轴 Markdown 逐字稿，并按公司大目录自动递增归档为 `一面 / 二面 / 三面`。
@@ -162,34 +162,46 @@
 
 ---
 
-## 📦 安装与快速上手
+## 📦 安装与快速上手（macOS & Windows）
 
-### 环境要求
-- **操作系统**：macOS 13.0 (Ventura) 或更高版本（原生支持 Apple Silicon M1/M2/M3/M4 及 Intel）
-- **编译环境**（仅源码构建需要）：Swift 5.9+（Xcode 或 Xcode Command Line Tools）
+### 方式一：下载 GitHub Releases 预编译包（推荐）
 
-### 方式一：下载预编译包直接安装（推荐）
-1. 前往 [GitHub Releases](https://github.com/qzkinhit/CleanQuit/releases) 下载最新版本的 `CleanQuit-v2.4.1-macos-arm64.zip`。
-2. 解压后将 `CleanQuit.app` 拖入 `/Applications`（应用程序）目录并双击启动，顶栏即出现内存芯片图标。
-3. 如需使用**高精度离线大模型转写**，切换到「面试录屏」标签页点击 **「一键配置高精模型」** 即可自动完成部署。
+前往 [GitHub Releases](https://github.com/qzkinhit/CleanQuit/releases) 下载对应系统的最新压缩包：
 
-### 方式二：从源码限流低负载编译安装
-构建脚本内置 `nice -n 15` 与双核并发限流（`-j 2`），即使在远程桌面连接或低内存机器上编译也丝滑不卡顿：
+#### 🍎 macOS 版（`CleanQuit-v2.5.0-macos-arm64.zip`）
+- **系统要求**：macOS 13.0 (Ventura) 或更高版本
+- **安装步骤**：
+  1. 解压后将 `CleanQuit.app` 拖入 `/Applications`（应用程序）目录并双击启动，顶栏即出现状态图标。
+  2. 默认快捷键：一键清理 `⌥⌘K` ｜ 框选截图 `⌥⌘A` ｜ 50ms 静默快拍 `⌥⌘S`。
+  3. 切换到「面试录屏」标签页点击 **「一键配置高精模型」** 即可自动部署离线 `SenseVoiceSmall + Silero VAD` 引擎。
 
+#### 🪟 Windows 免安装绿色单文件版（`CleanQuit-v2.5.0-windows-x64.zip`）
+- **系统要求**：Windows 10 / Windows 11 (64 位)，**零运行时依赖**（静态 `/MT` 编译，无需安装 `.NET` 或 `VC++` 运行库，单文件 `< 1 MB`，待机内存 `< 15 MB`）
+- **使用步骤**：
+  1. 解压后直接双击运行 `CleanQuit.exe`（关闭主窗口后自动最小化驻留右下角系统托盘，左键单击托盘图标随时呼出）。
+  2. 默认快捷键：一键清理 `Ctrl+Alt+K` ｜ 框选截图 `Ctrl+Alt+A` ｜ 50ms 静默快拍 `Ctrl+Alt+S`。
+  3. 录像与逐字稿默认按两级公司大目录保存在 `%USERPROFILE%\Videos\CleanQuit面试录像\`（如 `小米面试\小米一面_...mp4 + .md`，5 秒试录隔离在 `测试\`）；点击面板内 **「一键配置高精模型」**（或运行同目录 `setup_asr.ps1`）即可一键配置本地离线双角色语音转写（基于 `WASAPI Loopback` 系统音=面试官 + 麦克风=我）。
+
+### 方式二：从源码编译
+
+#### macOS（Swift Package Manager，内置低负载限流）
 ```bash
 git clone https://github.com/qzkinhit/CleanQuit.git
 cd CleanQuit
-
-# 运行全部单元测试
 nice -n 15 swift test -j 2
-
-# 编译 Release 包并安装至 /Applications/CleanQuit.app
 chmod +x scripts/build_app.sh scripts/setup_asr.sh
 ./scripts/build_app.sh --install
 open /Applications/CleanQuit.app
+```
 
-# （可选）命令行一键下载配置 SenseVoiceSmall + Silero VAD 离线语音大模型
-./scripts/setup_asr.sh
+#### Windows（CMake + Visual Studio MSVC C++17）
+```powershell
+git clone https://github.com/qzkinhit/CleanQuit.git
+cd CleanQuit
+cmake -S windows -B build-win -A x64
+cmake --build build-win --config Release --parallel 2
+.\build-win\Release\CleanQuitWinTests.exe
+.\build-win\Release\CleanQuit.exe
 ```
 
 ---
@@ -229,9 +241,19 @@ CleanQuit/
 ├── Tests/CleanQuitTests/
 │   ├── CleanerViewModelTests.swift           # 清理模式、白名单与预设单元测试
 │   └── SpeedUpPlannerTests.swift             # 一键加速、磁盘 I/O 保护、ASR 解析、自动轮次与截图归档测试
-└── scripts/
-    ├── build_app.sh                          # 低负载限流 Release 构建、签名与安装脚本
-    └── setup_asr.sh                          # 一键自动部署 SenseVoiceSmall + Silero VAD 离线模型脚本
+├── scripts/
+│   ├── build_app.sh                          # macOS 低负载限流 Release 构建、固定证书签名与安装脚本
+│   └── setup_asr.sh                          # macOS 一键部署 SenseVoiceSmall + Silero VAD 脚本
+├── windows/                                  # 原生零依赖 Windows (x64) C++17 实现
+│   ├── CMakeLists.txt                        # MSVC 静态 /MT 编译配置与测试目标
+│   ├── resources/                            # Windows 多尺寸图标、版本信息与 PerMonitorV2 高分屏清单
+│   ├── scripts/setup_asr.ps1                 # Windows 一键部署 SenseVoiceSmall + Silero VAD 脚本
+│   ├── src/
+│   │   ├── core.hpp / core.cpp               # 进程树内存核算、一键加速采样、公司自动一面/二面归档与逐字稿合成
+│   │   ├── media.hpp / media.cpp             # GDI+ 快捷截图、WASAPI 双路物理分轨与 Media Foundation H.264 录屏
+│   │   └── app_ui.cpp                        # 原生高分屏双工作台界面、立体一键加速按钮、系统托盘与全局热键
+│   └── tests/test_main.cpp                   # Windows 端全链路自动化集成与单元测试套件
+└── .github/workflows/build-windows.yml       # GitHub Actions Windows 自动编译、实机测试与发布流水线
 ```
 
 ---

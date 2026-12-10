@@ -44,7 +44,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
           Copy-Item .\build-win\Release\CleanQuit.exe "$stage\CleanQuit.exe"
           Copy-Item .\windows\scripts\setup_asr.ps1 "$stage\setup_asr.ps1"
-          Copy-Item .\windows\README-Windows.txt "$stage\使用说明.txt"
+          Copy-Item .\windows\README-Windows.txt "$stage\README-Windows.txt"
           Compress-Archive -Path "$stage\*" -DestinationPath "dist-win\CleanQuit-windows-x64.zip" -Force
           Get-Item "dist-win\CleanQuit-windows-x64.zip" | Format-List Name, Length
 
