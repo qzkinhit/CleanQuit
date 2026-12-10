@@ -3,6 +3,8 @@
 .swiftpm/
 build/
 dist/
+build-win/
+dist-win/
 *.app
 *.dmg
 *.zip
